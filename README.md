@@ -60,4 +60,41 @@ Run the workflow tests with:
 
     npm test
 
-Repair tickets, users, status history, faculties, departments, students, computers, and sessions are stored in SQLite at `data/repair-center.sqlite`; set `DB_PATH` to use another file. A new database starts empty. Existing databases are migrated from college records to faculties on startup without deleting the records or changing their IDs. Startup removes only known, unlinked demonstration repair fixtures; other existing records and repair history are preserved. Dashboard status counts, recent repairs, student/computer totals, and its latest four computer records are queried from SQLite. A random session-signing secret is stored next to the database unless `SESSION_SECRET` is provided. Keep both files private. The API binds to localhost; it is not configured for public deployment. Reports, activity logs, granular permissions, repair notes, receipts, backups, and the dedicated public tracking screen remain incomplete.
+## Cloud deployment
+
+The frontend remains a static Vite build (`npm run build`, output `dist/`). Deploy it to Cloudflare Pages with `npm ci` as the install command and `npm run build` as the build command. The Pages Function in `functions/api/` proxies `/api/*` to the Render service using the Pages environment variable `RENDER_API_ORIGIN` (the HTTPS origin only, without a path). The browser continues to call relative `/api` paths, so its session cookie remains same-origin. Deploy the root `public/_headers` file with the Pages output.
+
+Deploy the API using `render.yaml`. Configure these Render environment variables without committing their values:
+
+- `DATABASE_URL`: managed PostgreSQL connection URL.
+- `SESSION_SECRET`: random secret with at least 32 characters; keep it stable between deploys.
+- `APP_ORIGIN`: the canonical HTTPS origin users visit, with no path. If both a custom domain and the `pages.dev` hostname exist, redirect one to the other or update the allowed-origin implementation before using both.
+- `NODE_ENV=production` and `TRUST_PROXY_HOPS=1` are set by the blueprint. Render supplies `PORT`.
+
+PostgreSQL is required when `NODE_ENV=production`; the server refuses to fall back to SQLite. The PostgreSQL schema is created and upgraded by versioned migrations on startup. To run them manually, set `DATABASE_URL` in the environment and run `npm run migrate:pg`. Provider-specific TLS requirements must be satisfied by the managed database connection URL.
+
+### SQLite migration and rollback
+
+Keep SQLite support for local Windows development. Set `DB_PATH` to the local database file when needed. For migration, first stop application writes and create a consistent online backup to a new path:
+
+    $env:DB_PATH = 'C:\path\to\repair-center.sqlite'
+    $env:SQLITE_BACKUP_PATH = 'C:\private-backups\repair-center-pre-migration.sqlite'
+    npm run backup:sqlite
+
+Set `SQLITE_IMPORT_PATH` to that backup and `DATABASE_URL` to a new, empty PostgreSQL target. The importer is read-only against SQLite and defaults to a dry run; it reports counts only, never record values. It preserves record IDs, password hashes, tracking-code hashes, repair history and accessories, and converts legacy `Returned` ticket states from their recorded outcome. It intentionally does not copy sessions, so users sign in again after cutover.
+
+    $env:SQLITE_IMPORT_PATH = 'C:\private-backups\repair-center-pre-migration.sqlite'
+    npm run import:sqlite
+    npm run import:sqlite -- --apply
+
+The target must be empty; the importer refuses to merge into a populated database. Review dry-run counts and resolve import errors before applying. Verify row counts, relationships, account access, tracking lookups and repair history against the source before cutover. Retain the SQLite backup read-only until PostgreSQL backups have been restored and verified. Do not dual-write during migration; freeze writes for the final snapshot/import.
+
+Back up PostgreSQL using the provider's automated backups plus encrypted exports where available, and rehearse restoring to a separate database. The Render blueprint uses a free web-service plan, which can sleep and has cold starts; database durability depends on the separately selected PostgreSQL provider and its current plan. In-process rate limits reset on restarts and are not shared across multiple API instances. No uploaded-file storage is currently implemented.
+
+PostgreSQL integration tests are available for a dedicated disposable test database. Set `TEST_DATABASE_URL` and `CAAWIYE_RUN_POSTGRES_TESTS=1` only for that isolated database, then run `npm test`. The test creates and drops a random schema; do not point it at production.
+
+## Database behavior
+
+For local development, repairs, users, status history, faculties, departments, students, computers and sessions remain in SQLite at `data/repair-center.sqlite`; set `DB_PATH` to use another file. A new database starts empty. Existing local databases retain their college-to-faculty and returned-ticket migrations, and startup removes only known, unlinked demonstration repair fixtures. A random session-signing secret is stored next to the local database unless `SESSION_SECRET` is provided. Keep both files private.
+
+The deployed backend listens on the host-provided port and public interface; it is intended to receive browser API requests only through the same-origin Pages proxy. Production requires PostgreSQL, `SESSION_SECRET`, and `APP_ORIGIN`. Reports, activity logs, granular permissions, repair notes, receipts, and the dedicated public tracking screen remain incomplete.

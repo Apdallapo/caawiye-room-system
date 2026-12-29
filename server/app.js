@@ -1,9 +1,14 @@
 import express from "express";
 import session from "express-session";
 import { rateLimit } from "express-rate-limit";
+import helmet from "helmet";
 import { createAuthRepository } from "./authRepository.js";
 import { createInstitutionRepository } from "./institutionRepository.js";
 import { createRepairRepository } from "./repairRepository.js";
+import { createPostgresAuthRepository } from "./postgresAuthRepository.js";
+import { createPostgresInstitutionRepository } from "./postgresInstitutionRepository.js";
+import { createPostgresRepairRepository } from "./postgresRepairRepository.js";
+import { PostgresSessionStore } from "./postgresSessionStore.js";
 import { SQLiteSessionStore } from "./sqliteSessionStore.js";
 
 function saveAuthenticatedSession(request, user) {
@@ -18,10 +23,10 @@ function saveAuthenticatedSession(request, user) {
 }
 
 function requireAuthentication(authRepository) {
-  return (request, response, next) => {
+  return async (request, response, next) => {
     const user = request.session.customerId
-      ? authRepository.getCustomerById(request.session.customerId)
-      : request.session.userId ? authRepository.getById(request.session.userId) : null;
+      ? await authRepository.getCustomerById(request.session.customerId)
+      : request.session.userId ? await authRepository.getById(request.session.userId) : null;
     if (!user || !user.active) {
       return response.status(401).json({ error: "Sign in is required." });
     }
@@ -47,16 +52,48 @@ function validateJsonObject(request) {
   }
 }
 
-export function createApp(database, { sessionSecret, secureCookies = false } = {}) {
+export function createApp(database, {
+  sessionSecret,
+  secureCookies = false,
+  trustProxy = false,
+  allowedOrigin,
+  sessionStore: configuredSessionStore
+} = {}) {
   if (!sessionSecret || sessionSecret.length < 32) {
     throw new Error("A session secret of at least 32 characters is required.");
   }
-  const auth = createAuthRepository(database);
-  const institution = createInstitutionRepository(database);
-  const repairs = createRepairRepository(database);
+  const isPostgres = database.dialect === "postgres";
+  const auth = isPostgres ? createPostgresAuthRepository(database) : createAuthRepository(database);
+  const institution = isPostgres ? createPostgresInstitutionRepository(database) : createInstitutionRepository(database);
+  const repairs = isPostgres ? createPostgresRepairRepository(database) : createRepairRepository(database);
   const app = express();
-  const sessionStore = new SQLiteSessionStore(database);
+  const sessionStore = configuredSessionStore
+    || (isPostgres ? new PostgresSessionStore(database) : new SQLiteSessionStore(database));
+  app.locals.sessionStore = sessionStore;
   app.disable("x-powered-by");
+  if (trustProxy) app.set("trust proxy", trustProxy);
+  app.use("/api", (_request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    next();
+  });
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        baseUri: ["'self'"],
+        connectSrc: ["'self'"],
+        fontSrc: ["'self'", "data:"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+        imgSrc: ["'self'", "data:"],
+        objectSrc: ["'none'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"]
+      }
+    },
+    crossOriginEmbedderPolicy: false,
+    strictTransportSecurity: secureCookies ? undefined : false
+  }));
   app.use(express.json({ limit: "32kb" }));
   app.use(session({
     name: "caawiye.sid",
@@ -72,6 +109,16 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
       maxAge: 8 * 60 * 60 * 1000
     }
   }));
+  if (allowedOrigin) {
+    const expectedOrigin = new URL(allowedOrigin).origin;
+    app.use("/api", (request, response, next) => {
+      if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return next();
+      if (request.get("origin") !== expectedOrigin) {
+        return response.status(403).json({ error: "Request origin is not allowed." });
+      }
+      next();
+    });
+  }
 
   const authenticationLimiter = rateLimit({
     windowMs: 2 * 60 * 1000,
@@ -96,16 +143,22 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
     })
   });
 
-  app.get("/api/health", (_request, response) => {
+  app.get("/api/health", async (_request, response) => {
+    if (isPostgres) await database.query("SELECT 1");
     response.json({ status: "ok" });
   });
 
-  app.get("/api/dashboard", authenticated, staffAndViewers, (request, response) => {
-    const recentComputers = institution.listRecentComputers();
+  app.get("/api/dashboard", authenticated, staffAndViewers, async (request, response) => {
+    const [recentComputers, repairSummary, institutionSummary, recentRepairs] = await Promise.all([
+      institution.listRecentComputers(),
+      repairs.getSummary(),
+      institution.getSummary(),
+      repairs.listRecent()
+    ]);
     response.json({
-      repairs: repairs.getSummary(),
-      ...institution.getSummary(),
-      recentRepairs: repairs.listRecent(),
+      repairs: repairSummary,
+      ...institutionSummary,
+      recentRepairs,
       recentComputers: request.user.role === "admin"
         ? recentComputers
         : recentComputers.map(({ id, computerType, brand, color }) => ({
@@ -114,11 +167,15 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
     });
   });
 
-  app.get("/api/auth/session", (request, response) => {
+  app.get("/api/auth/session", async (request, response) => {
     const user = request.session.customerId
-      ? auth.getCustomerById(request.session.customerId)
-      : request.session.userId ? auth.getById(request.session.userId) : null;
-    response.json({ authenticated: Boolean(user?.active), setupRequired: auth.setupRequired(), user: user?.active ? user : null });
+      ? await auth.getCustomerById(request.session.customerId)
+      : request.session.userId ? await auth.getById(request.session.userId) : null;
+    response.json({
+      authenticated: Boolean(user?.active),
+      setupRequired: await auth.setupRequired(),
+      user: user?.active ? user : null
+    });
   });
 
   app.post("/api/auth/setup", authenticationLimiter, async (request, response) => {
@@ -156,13 +213,13 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
     });
   });
 
-  app.get("/api/repairs", authenticated, staffAndViewers, (_request, response) => {
-    response.json(repairs.list());
+  app.get("/api/repairs", authenticated, staffAndViewers, async (_request, response) => {
+    response.json(await repairs.list());
   });
 
-  app.post("/api/customer/tracking", customerTrackingLimiter, authenticated, requireRoles("customer"), (request, response) => {
+  app.post("/api/customer/tracking", customerTrackingLimiter, authenticated, requireRoles("customer"), async (request, response) => {
     validateJsonObject(request);
-    const computer = institution.getCustomerComputer(request.body.code);
+    const computer = await institution.getCustomerComputer(request.body.code);
     if (!computer) return response.status(404).json({ error: "No computer matches that tracking ID." });
     response.json({
       student: {
@@ -175,122 +232,134 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
         brand: computer.brand,
         color: computer.color
       },
-      repair: repairs.getLatestForComputer(computer.id)
+      repair: await repairs.getLatestForComputer(computer.id)
     });
   });
 
-  app.get("/api/faculties", authenticated, requireRoles("admin", "technician"), (request, response) => {
-    const faculties = institution.listFaculties();
+  app.get("/api/faculties", authenticated, requireRoles("admin", "technician"), async (request, response) => {
+    const faculties = await institution.listFaculties();
     response.json(request.user.role === "admin" ? faculties : faculties
       .filter(faculty => faculty.active)
       .map(faculty => ({ ...faculty, departments: faculty.departments.filter(department => department.active) })));
   });
 
-  app.post("/api/faculties", authenticated, requireRoles("admin"), (request, response) => {
+  app.post("/api/faculties", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(institution.createFaculty(request.body));
+    response.status(201).json(await institution.createFaculty(request.body));
   });
 
-  app.patch("/api/faculties/:id", authenticated, requireRoles("admin"), (request, response) => {
+  app.patch("/api/faculties/:id", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.json(institution.updateFaculty(request.params.id, request.body));
+    response.json(await institution.updateFaculty(request.params.id, request.body));
   });
 
-  app.delete("/api/faculties/:id", authenticated, requireRoles("admin"), (request, response) => {
-    response.json(institution.deleteFaculty(request.params.id));
+  app.delete("/api/faculties/:id", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await institution.deleteFaculty(request.params.id));
   });
 
-  app.post("/api/departments", authenticated, requireRoles("admin"), (request, response) => {
+  app.post("/api/departments", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(institution.createDepartment(request.body));
+    response.status(201).json(await institution.createDepartment(request.body));
   });
 
-  app.patch("/api/departments/:id", authenticated, requireRoles("admin"), (request, response) => {
+  app.patch("/api/departments/:id", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.json(institution.updateDepartment(request.params.id, request.body));
+    response.json(await institution.updateDepartment(request.params.id, request.body));
   });
 
-  app.delete("/api/departments/:id", authenticated, requireRoles("admin"), (request, response) => {
-    response.json(institution.deleteDepartment(request.params.id));
+  app.delete("/api/departments/:id", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await institution.deleteDepartment(request.params.id));
   });
 
-  app.get("/api/students", authenticated, requireRoles("admin"), (request, response) => {
-    response.json(institution.listStudents(request.query.q));
+  app.get("/api/students", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await institution.listStudents(request.query.q));
   });
 
-  app.get("/api/repair-students", authenticated, requireRoles("admin", "technician"), (_request, response) => {
-    response.json(institution.listRepairStudents());
+  app.get("/api/repair-students", authenticated, requireRoles("admin", "technician"), async (_request, response) => {
+    response.json(await institution.listRepairStudents());
   });
 
-  app.get("/api/technicians", authenticated, requireRoles("admin", "technician"), (_request, response) => {
-    response.json(auth.listTechnicians());
+  app.get("/api/technicians", authenticated, requireRoles("admin", "technician"), async (_request, response) => {
+    response.json(await auth.listTechnicians());
   });
 
-  app.post("/api/students", authenticated, requireRoles("admin"), (request, response) => {
+  app.post("/api/students", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(institution.createStudent(request.body));
+    response.status(201).json(await institution.createStudent(request.body));
   });
 
-  app.patch("/api/students/:id", authenticated, requireRoles("admin"), (request, response) => {
+  app.patch("/api/students/:id", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.json(institution.updateStudent(request.params.id, request.body));
+    response.json(await institution.updateStudent(request.params.id, request.body));
   });
 
-  app.delete("/api/students/:id", authenticated, requireRoles("admin"), (request, response) => {
-    response.json(institution.deleteStudent(request.params.id));
+  app.delete("/api/students/:id", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await institution.deleteStudent(request.params.id));
   });
 
-  app.get("/api/computers", authenticated, requireRoles("admin", "technician"), (request, response) => {
-    const computers = institution.listComputers(request.query.q);
+  app.get("/api/computers", authenticated, requireRoles("admin", "technician"), async (request, response) => {
+    const computers = await institution.listComputers(request.query.q);
     response.json(request.user.role === "admin" ? computers : computers.map(({ id, studentId, studentName, computerType, brand, color, trackingCodeIssued }) => ({
       id, studentId, studentName, computerType, brand, color, trackingCodeIssued
     })));
   });
 
-  app.post("/api/computers", authenticated, requireRoles("admin"), (request, response) => {
+  app.post("/api/computers", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(institution.createComputer(request.body));
+    response.status(201).json(await institution.createComputer(request.body));
   });
 
-  app.post("/api/computers/:id/tracking-id", authenticated, staff, (request, response) => {
-    response.json(institution.issueComputerTrackingId(request.params.id));
+  app.post("/api/computers/:id/tracking-id", authenticated, staff, async (request, response) => {
+    response.json(await institution.issueComputerTrackingId(request.params.id));
   });
 
-  app.post("/api/computer-registrations", authenticated, staff, (request, response) => {
+  app.post("/api/computer-registrations", authenticated, staff, async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(institution.registerComputer(request.body));
+    response.status(201).json(await institution.registerComputer(request.body));
   });
 
-  app.patch("/api/computers/:id", authenticated, requireRoles("admin"), (request, response) => {
+  app.patch("/api/computers/:id", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
-    response.json(institution.updateComputer(request.params.id, request.body));
+    response.json(await institution.updateComputer(request.params.id, request.body));
   });
 
-  app.delete("/api/computers/:id", authenticated, requireRoles("admin"), (request, response) => {
-    response.json(institution.deleteComputer(request.params.id));
+  app.delete("/api/computers/:id", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await institution.deleteComputer(request.params.id));
   });
 
-  app.delete("/api/repairs/:ticket", authenticated, requireRoles("admin"), (request, response) => {
-    response.json(repairs.deleteRepair(request.params.ticket));
+  app.delete("/api/repairs/:ticket", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await repairs.deleteRepair(request.params.ticket));
   });
 
-  app.get("/api/repairs/:ticket", authenticated, staffAndViewers, (request, response) => {
-    const repair = repairs.get(request.params.ticket);
+  app.get("/api/repairs/:ticket", authenticated, staffAndViewers, async (request, response) => {
+    const repair = await repairs.get(request.params.ticket);
     if (!repair) return response.status(404).json({ error: "Repair ticket was not found." });
     response.json(repair);
   });
 
-  app.post("/api/repairs", authenticated, staff, (request, response) => {
+  app.post("/api/repairs", authenticated, staff, async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(repairs.createFromRecords(request.body));
+    response.status(201).json(await repairs.createFromRecords(request.body));
   });
 
-  app.post("/api/repair-intakes", authenticated, staff, (request, response) => {
+  app.post("/api/repair-intakes", authenticated, staff, async (request, response) => {
     validateJsonObject(request);
     if (!request.body.repair || typeof request.body.repair !== "object" || Array.isArray(request.body.repair)) {
       const error = new Error("Repair details must be a JSON object.");
       error.statusCode = 400;
       throw error;
+    }
+    if (isPostgres) {
+      const result = await database.transaction(async () => {
+        const registration = await institution.registerComputer(request.body);
+        const repair = await repairs.createFromRecords({
+          ...request.body.repair,
+          studentRecordId: registration.student.id,
+          computerRecordId: registration.computer.id
+        });
+        return { ...registration, repair };
+      });
+      return response.status(201).json(result);
     }
     const createIntake = database.transaction(() => {
       const registration = institution.registerComputer(request.body);
@@ -304,17 +373,17 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
     response.status(201).json(createIntake());
   });
 
-  app.patch("/api/repairs/:ticket/status", authenticated, staff, (request, response) => {
+  app.patch("/api/repairs/:ticket/status", authenticated, staff, async (request, response) => {
     validateJsonObject(request);
-    response.json(repairs.changeStatus(request.params.ticket, request.body.status, request.body.note));
+    response.json(await repairs.changeStatus(request.params.ticket, request.body.status, request.body.note));
   });
 
-  app.post("/api/repairs/:ticket/pickup", authenticated, staff, (request, response) => {
-    response.json(repairs.markReturned(request.params.ticket));
+  app.post("/api/repairs/:ticket/pickup", authenticated, staff, async (request, response) => {
+    response.json(await repairs.markReturned(request.params.ticket));
   });
 
-  app.get("/api/users", authenticated, requireRoles("admin"), (_request, response) => {
-    response.json(auth.listAccounts());
+  app.get("/api/users", authenticated, requireRoles("admin"), async (_request, response) => {
+    response.json(await auth.listAccounts());
   });
 
   app.post("/api/users", authenticated, requireRoles("admin"), async (request, response) => {
@@ -325,13 +394,13 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
   app.patch("/api/users/:id", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
     const updated = await auth.updateUser(request.params.id, request.body, request.user.id);
-    if (updated.id !== request.user.id) sessionStore.destroySessionsForUser(updated.id);
+    if (updated.id !== request.user.id) await sessionStore.destroySessionsForUser(updated.id);
     response.json({ ...updated, accountType: "staff" });
   });
 
-  app.delete("/api/users/:id", authenticated, requireRoles("admin"), (request, response) => {
-    const deleted = auth.deleteUser(request.params.id, request.user.id);
-    sessionStore.destroySessionsForUser(deleted.id);
+  app.delete("/api/users/:id", authenticated, requireRoles("admin"), async (request, response) => {
+    const deleted = await auth.deleteUser(request.params.id, request.user.id);
+    await sessionStore.destroySessionsForUser(deleted.id);
     response.json(deleted);
   });
 
@@ -344,13 +413,13 @@ export function createApp(database, { sessionSecret, secureCookies = false } = {
   app.patch("/api/customer-accounts/:id", authenticated, requireRoles("admin"), async (request, response) => {
     validateJsonObject(request);
     const updated = await auth.updateCustomerAccount(request.params.id, request.body);
-    sessionStore.destroySessionsForCustomer(updated.id);
+    await sessionStore.destroySessionsForCustomer(updated.id);
     response.json({ ...updated, accountType: "customer" });
   });
 
-  app.delete("/api/customer-accounts/:id", authenticated, requireRoles("admin"), (request, response) => {
-    const deleted = auth.deleteCustomerAccount(request.params.id);
-    sessionStore.destroySessionsForCustomer(deleted.id);
+  app.delete("/api/customer-accounts/:id", authenticated, requireRoles("admin"), async (request, response) => {
+    const deleted = await auth.deleteCustomerAccount(request.params.id);
+    await sessionStore.destroySessionsForCustomer(deleted.id);
     response.json(deleted);
   });
 

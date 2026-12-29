@@ -5,10 +5,20 @@ import { createApp } from "./app.js";
 import { createRepairRepository } from "./repairRepository.js";
 import { initialRepairs } from "../src/repairFixtures.js";
 
-async function startTestServer(t, { seedRepairs = true } = {}) {
+async function startTestServer(t, {
+  seedRepairs = true,
+  secureCookies = false,
+  allowedOrigin,
+  trustProxy = false
+} = {}) {
   const database = new Database(":memory:");
   createRepairRepository(database, seedRepairs ? initialRepairs : []);
-  const app = createApp(database, { sessionSecret: "test-session-secret-long-enough-123456789" });
+  const app = createApp(database, {
+    sessionSecret: "test-session-secret-long-enough-123456789",
+    secureCookies,
+    allowedOrigin,
+    trustProxy
+  });
   const server = app.listen(0, "127.0.0.1");
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
@@ -24,16 +34,67 @@ async function startTestServer(t, { seedRepairs = true } = {}) {
   return `http://127.0.0.1:${server.address().port}/api`;
 }
 
-function request(base, path, { method = "GET", cookie, body } = {}) {
+function request(base, path, { method = "GET", cookie, body, origin, forwardedProto } = {}) {
   const headers = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (cookie) headers.cookie = cookie;
+  if (origin) headers.origin = origin;
+  if (forwardedProto) headers["x-forwarded-proto"] = forwardedProto;
   return fetch(`${base}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
 }
+
+test("production security headers, secure cookies, and same-origin mutation checks", async t => {
+  const allowedOrigin = "https://repair.example.test";
+  const base = await startTestServer(t, {
+    secureCookies: true,
+    allowedOrigin,
+    trustProxy: 1
+  });
+  const health = await request(base, "/health");
+  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(health.headers.get("x-frame-options"), "SAMEORIGIN");
+  assert.match(health.headers.get("content-security-policy"), /default-src 'self'/);
+  assert.ok(health.headers.get("strict-transport-security"));
+
+  const setupInput = {
+    name: "System Admin",
+    email: "admin@example.test",
+    password: "system-admin-password-123"
+  };
+  assert.equal((await request(base, "/auth/setup", {
+    method: "POST",
+    body: setupInput
+  })).status, 403);
+  assert.equal((await request(base, "/auth/setup", {
+    method: "POST",
+    origin: "https://attacker.example.test",
+    body: setupInput
+  })).status, 403);
+
+  const setup = await request(base, "/auth/setup", {
+    method: "POST",
+    origin: allowedOrigin,
+    forwardedProto: "https",
+    body: setupInput
+  });
+  assert.equal(setup.status, 201);
+  assert.match(setup.headers.get("set-cookie"), /Secure/i);
+  const cookie = sessionCookie(setup);
+  assert.equal((await request(base, "/faculties", {
+    method: "POST",
+    cookie,
+    origin: "https://attacker.example.test",
+    body: { name: "Rejected Faculty" }
+  })).status, 403);
+  assert.equal((await request(base, "/faculties", {
+    cookie,
+    origin: allowedOrigin
+  }).then(response => response.json())).length, 0);
+});
 
 function sessionCookie(response) {
   const cookie = response.headers.getSetCookie().find(value => value.startsWith("caawiye.sid="));
