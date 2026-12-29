@@ -9,7 +9,7 @@ export async function onRequest({ request, env }) {
     apiOrigin = new URL(env.RENDER_API_ORIGIN);
   } catch {
     return Response.json({ error: "The API proxy configuration is invalid." }, { status: 500 });
-  }
+   }
   if (
     apiOrigin.protocol !== "https:"
     || apiOrigin.username
