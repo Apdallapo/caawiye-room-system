@@ -1,14 +1,16 @@
 import session from "express-session";
 
 export class PostgresSessionStore extends session.Store {
-  constructor(database) {
+  constructor(database, { cleanupIntervalMs = 60 * 60 * 1000 } = {}) {
     super();
     this.database = database;
-    this.cleanupTimer = setInterval(() => {
-      this.database.query("DELETE FROM sessions WHERE expire <= NOW()")
-        .catch(error => console.error("Could not remove expired sessions.", error));
-    }, 60 * 60 * 1000);
-    this.cleanupTimer.unref();
+    this.cleanupTimer = cleanupIntervalMs > 0
+      ? setInterval(() => {
+        this.database.query("DELETE FROM sessions WHERE expire <= NOW()")
+          .catch(error => console.error("Could not remove expired sessions.", error));
+      }, cleanupIntervalMs)
+      : null;
+    this.cleanupTimer?.unref();
   }
 
   get(sid, callback) {
@@ -64,6 +66,6 @@ export class PostgresSessionStore extends session.Store {
   }
 
   close() {
-    clearInterval(this.cleanupTimer);
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
   }
 }

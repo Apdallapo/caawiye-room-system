@@ -12,7 +12,7 @@ Faculties and departments are created by administrators; none are hardcoded or s
 
 Registering a computer collects the student and computer details together. The server creates the student and computer in one transaction, or reuses the existing student when the submitted Student ID and all student details match. A conflicting duplicate Student ID is rejected without creating a partial record. Every newly registered computer receives a random tracking ID; staff give the displayed ID to the customer. Only a hash of the ID is stored. Staff can issue or reissue IDs for existing computers from **Computers**; reissuing invalidates the previous ID.
 
-Sessions are stored in SQLite, expire after 8 hours, and use an HttpOnly, SameSite cookie. Sign-in and initial setup requests are rate limited. Administrator account changes to passwords/PINs, roles, or activation revoke the affected account's active sessions.
+Sessions expire after 8 hours and use an HttpOnly, SameSite cookie. Local development stores sessions in SQLite; production stores them in PostgreSQL. Sign-in and initial setup requests are rate limited. Administrator account changes to passwords/PINs, roles, or activation revoke the affected account's active sessions.
 
 ## Repair ticket workflow
 
@@ -60,18 +60,20 @@ Run the workflow tests with:
 
     npm test
 
-## Cloud deployment
+## Vercel deployment
 
-The frontend remains a static Vite build (`npm run build`, output `dist/`). Deploy it to Cloudflare Pages with `npm ci` as the install command and `npm run build` as the build command. The Pages Function in `functions/api/` proxies `/api/*` to the Render service using the Pages environment variable `RENDER_API_ORIGIN` (the HTTPS origin only, without a path). The browser continues to call relative `/api` paths, so its session cookie remains same-origin. Deploy the root `public/_headers` file with the Pages output.
+Deploy the repository root as a Vercel project. `npm run build` creates the Vite frontend in `dist/`; `vercel.json` serves that output, applies frontend security headers, rewrites non-API frontend routes to `index.html`, and includes the PostgreSQL schema migration in the serverless function bundle. The catch-all function in `api/[...path].js` passes `/api/*` requests to the existing Express app. It does not call `app.listen()` or duplicate API logic. The Vite development proxy remains pointed at the local API.
 
-Deploy the API using `render.yaml`. Configure these Render environment variables without committing their values:
+Configure these Vercel environment variables for each deployment environment:
 
-- `DATABASE_URL`: managed PostgreSQL connection URL.
-- `SESSION_SECRET`: random secret with at least 32 characters; keep it stable between deploys.
-- `APP_ORIGIN`: the canonical HTTPS origin users visit, with no path. If both a custom domain and the `pages.dev` hostname exist, redirect one to the other or update the allowed-origin implementation before using both.
-- `NODE_ENV=production` and `TRUST_PROXY_HOPS=1` are set by the blueprint. Render supplies `PORT`.
+- `DATABASE_URL`: Neon PostgreSQL connection URL. Prefer Neon’s pooled connection string for serverless workloads and follow its TLS requirements.
+- `SESSION_SECRET`: stable, random secret of at least 32 characters; do not rotate casually or existing sessions will be invalidated.
+- `APP_ORIGIN`: exact HTTPS origin used by the browser, without a path (for example, `https://repair.example.com`). The API rejects state-changing requests whose `Origin` does not match. Set the matching origin for Preview deployments if you use them.
+- `NODE_ENV`: Vercel sets this automatically (`production` for production deployments); do not override it with a secret or commit it in a file.
 
-PostgreSQL is required when `NODE_ENV=production`; the server refuses to fall back to SQLite. The PostgreSQL schema is created and upgraded by versioned migrations on startup. To run them manually, set `DATABASE_URL` in the environment and run `npm run migrate:pg`. Provider-specific TLS requirements must be satisfied by the managed database connection URL.
+The Vercel handler requires PostgreSQL and all three application variables above. It runs schema migrations once per warm function instance before serving requests; the migration runner’s PostgreSQL advisory lock serializes simultaneous cold starts. Each function instance uses a one-connection PostgreSQL pool, and the PostgreSQL session store has no persistent cleanup timer in the serverless runtime. Secure cookies, proxy trust, Helmet headers, role checks, and API rate limits remain enabled. Rate limits remain in-process and are not shared between separate Vercel instances.
+
+In the Vercel project settings, use the repository root as the Root Directory. Connect the GitHub repository and add the environment variables, then run `npx vercel dev` locally and `npx vercel` for a Preview deployment. Verify `/api/health`, sign-in, and a role-restricted workflow before promoting it with `npx vercel --prod`. The old `functions/api/` Cloudflare Pages proxy and `render.yaml` are not used by Vercel and require no `RENDER_API_ORIGIN`.
 
 ### SQLite migration and rollback
 
@@ -97,4 +99,4 @@ PostgreSQL integration tests are available for a dedicated disposable test datab
 
 For local development, repairs, users, status history, faculties, departments, students, computers and sessions remain in SQLite at `data/repair-center.sqlite`; set `DB_PATH` to use another file. A new database starts empty. Existing local databases retain their college-to-faculty and returned-ticket migrations, and startup removes only known, unlinked demonstration repair fixtures. A random session-signing secret is stored next to the local database unless `SESSION_SECRET` is provided. Keep both files private.
 
-The deployed backend listens on the host-provided port and public interface; it is intended to receive browser API requests only through the same-origin Pages proxy. Production requires PostgreSQL, `SESSION_SECRET`, and `APP_ORIGIN`. Reports, activity logs, granular permissions, repair notes, receipts, and the dedicated public tracking screen remain incomplete.
+The Vercel API uses PostgreSQL and does not use the local SQLite database or `server/index.js` listener. `server/index.js` remains the Windows/local API entry point and the Render-compatible listener. Reports, activity logs, granular permissions, repair notes, receipts, and the dedicated public tracking screen remain incomplete.
