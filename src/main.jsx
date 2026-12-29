@@ -1,0 +1,1145 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { getAllowedStatusTransitions } from "./repairWorkflow.js";
+import {
+  createRepair as createRepairApi, createRepairIntake as createRepairIntakeApi, deleteRepair as deleteRepairApi,
+  markRepairReturned as markRepairReturnedApi, listRepairs, updateRepairStatus as updateRepairStatusApi
+} from "./repairApi.js";
+import {
+  createCustomerAccount as createCustomerAccountApi, createUser as createUserApi,
+  deleteCustomerAccount as deleteCustomerAccountApi, deleteUser as deleteUserApi,
+  getSession, listTechnicians, listUsers, login, logout, setupAdmin,
+  updateCustomerAccount as updateCustomerAccountApi, updateUser as updateUserApi
+} from "./authApi.js";
+import { getCustomerComputer, signUpCustomer } from "./customerApi.js";
+import { getDashboardSummary } from "./dashboardApi.js";
+import { getRecentRepairUpdates } from "./repairNotifications.js";
+import {
+  createDepartment, createFaculty, createStudent, deleteComputer, deleteDepartment, deleteFaculty, deleteStudent,
+  issueComputerTrackingId as issueComputerTrackingIdApi,
+  listFaculties, listComputers, listRepairStudents, listStudents,
+  registerComputerWithStudent, updateComputer, updateDepartment, updateFaculty, updateStudent
+} from "./institutionApi.js";
+import { translate, translateRepairHistoryNote } from "./repairI18n.js";
+import "./styles.css";
+
+const iconPaths = {
+  dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  repairs: "M14.7 6.3a5 5 0 0 0-6.4 6.4L3 18l3 3 5.3-5.3a5 5 0 0 0 6.4-6.4L14 12l-2-2z",
+  students: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 8v6 M23 11h-6",
+  computers: "M3 4h18v13H3z M8 21h8 M12 17v4",
+  faculties: "M3 21h18 M5 21V7l7-4 7 4v14 M9 9h.01 M15 9h.01 M9 13h.01 M15 13h.01 M10 21v-4h4v4",
+  users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M19 8v6 M22 11h-6",
+  reports: "M4 19V5 M4 19h17 M8 16v-5 M13 16V7 M18 16V3",
+  activity: "M4 4h16v17H4z M8 8h8 M8 12h8 M8 16h5 M8 2v4 M16 2v4",
+  settings: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.8.2l-.2.1h-3.2l-.1-.2a1.7 1.7 0 0 0-1.6-1l-.2.1-2.8-1.6.1-.2a1.7 1.7 0 0 0-.2-1.8l-.1-.2v-3.2l.2-.1a1.7 1.7 0 0 0 1-1.6l-.1-.2 1.6-2.8.2.1a1.7 1.7 0 0 0 1.8-.2l.2-.1h3.2l.1.2a1.7 1.7 0 0 0 1.6 1l.2-.1 2.8 1.6-.1.2a1.7 1.7 0 0 0 .2 1.8l.1.2v3.2z",
+  backup: "M3 7h18v13H3z M3 11h18 M8 16h3 M7 3h10v4H7z",
+  about: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20 M12 11v5 M12 7h.01",
+  tracking: "M14 3h7v7 M10 14 21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+  repair: "M12 2a4 4 0 0 0-4 4v2l-3 3v3h14v-3l-3-3V6a4 4 0 0 0-4-4z M9 14v3a3 3 0 0 0 6 0v-3",
+  notification: "M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4",
+  plus: "M12 5v14 M5 12h14",
+  check: "m5 12 4 4L19 6",
+  clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20 M12 6v6l4 3",
+  returned: "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5",
+  trend: "m3 17 6-6 4 4 8-9 M15 6h6v6"
+};
+
+function Icon({ name, size = 20 }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={iconPaths[name] || iconPaths.about} /></svg>;
+}
+
+function LanguageToggle({ language, onChange, className = "" }) {
+  return <div className={`language-toggle ${className}`} role="group" aria-label={translate(language, "Language")}>
+    {["EN", "SO"].map(value => <button key={value} type="button" className={language === value ? "current" : ""}
+      aria-pressed={language === value} onClick={() => onChange(value)}>{value}</button>)}
+  </div>;
+}
+
+function AuthScreen({ language, onLanguageChange, setupRequired, loading, busy, error, signup, onSubmit, onRetry, onSignupChange }) {
+  const isSetup = setupRequired === true;
+  const isSignup = !isSetup && signup;
+  const t = (text, values) => translate(language, text, values);
+  return <div className="loginpage"><section className="loginbox">
+    <LanguageToggle language={language} onChange={onLanguageChange} className="auth-language-toggle" />
+    <div className="brand"><span className="brandmark"><Icon name="repair" size={27} /></span><span><strong>Caawiye Room</strong><small>SNU Computer Repair</small></span></div>
+    <h1>{t(loading ? "Connecting to repair center…" : isSetup ? "Set up administrator" : isSignup ? "Create customer account" : "Sign in")}</h1>
+    <p>{t(loading ? "Checking your secure session." : isSetup ? "Create the first administrator account to protect this system." : isSignup ? "Create a read-only customer viewer account to check your computer’s repair status." : "Use your repair center account to continue.")}</p>
+    {!loading && error && <p className="form-error" role="alert">{t(error)}</p>}
+    {loading ? <div className="auth-loading" role="status">{t("Loading…")}</div> : setupRequired === null
+      ? <button className="primary" onClick={onRetry}>{t("Retry connection")}</button>
+      : <form className="auth-form" onSubmit={onSubmit}>
+        {(isSetup || isSignup) && <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>}
+        <label>{t("Email")}<input name="email" type="email" autoComplete="username" required maxLength="254" /></label>
+        <label>{t(isSignup ? "Six-digit PIN" : "Password")}<input name="password" type="password" inputMode={isSignup ? "numeric" : undefined} pattern={isSignup ? "[0-9]{6}" : undefined} placeholder={isSignup ? t("Enter 6 digits") : undefined} autoComplete={isSetup || isSignup ? "new-password" : "current-password"} required minLength={isSignup ? 6 : isSetup ? 12 : undefined} maxLength={isSignup ? 6 : 128} /></label>
+        {(isSetup || isSignup) && <small className="password-help">{t(isSignup ? "Use exactly six digits for your customer PIN." : "Use at least 12 characters. Passwords are stored as salted hashes.")}</small>}
+        <button className="primary" type="submit" disabled={busy}>{t(busy ? "Please wait…" : isSetup ? "Create administrator" : isSignup ? "Create customer account" : "Sign in")}</button>
+      </form>}
+    {!loading && !isSetup && setupRequired !== null && <button className="text-link" type="button" onClick={() => onSignupChange(!signup)}>{t(isSignup ? "Already have an account? Sign in" : "Customer? Create an account")}</button>}
+    <small className="demo-note">{t("SNU Computer Repair · Local system")}</small>
+  </section></div>;
+}
+
+function CustomerPortal({ language, onLanguageChange, user, onLogout, onLookup, trackingResult, trackingError, trackingLoading }) {
+  const repair = trackingResult?.repair;
+  const t = (text, values) => translate(language, text, values);
+  return <div className="loginpage"><section className="loginbox customer-box">
+    <LanguageToggle language={language} onChange={onLanguageChange} className="auth-language-toggle" />
+    <div className="brand"><span className="brandmark"><Icon name="repair" size={27} /></span><span><strong>Caawiye Room</strong><small>SNU Computer Repair</small></span></div>
+    <div className="customer-account"><span>{t("Customer viewer")} · {user.name}</span><button className="text-link" onClick={onLogout}>{t("Sign out")}</button></div>
+    <h1>{t("Check your computer")}</h1>
+    <p>{t("Enter the private tracking ID given to you when your computer was registered.")}</p>
+    <form className="auth-form" onSubmit={onLookup}>
+      <label>{t("Computer tracking ID")}<input name="trackingCode" autoComplete="off" required maxLength="48" placeholder="CRW-XXXX-XXXX-…" /></label>
+      <button className="primary" type="submit" disabled={trackingLoading}>{t(trackingLoading ? "Checking…" : "Check status")}</button>
+    </form>
+    {trackingError && <p className="form-error" role="alert">{t(trackingError)}</p>}
+    {trackingResult && <section className="tracking-result" aria-live="polite">
+      <h2>{t("Computer information")}</h2>
+      <dl className="repair-details">
+        <div><dt>{t("Student")}</dt><dd>{trackingResult.student.fullName}</dd></div>
+        <div><dt>{t("Faculty")}</dt><dd>{trackingResult.student.faculty}</dd></div>
+        <div><dt>{t("Department")}</dt><dd>{trackingResult.student.department}</dd></div>
+        <div><dt>{t("Computer")}</dt><dd>{trackingResult.computer.computerType} · {trackingResult.computer.brand}</dd></div>
+        <div><dt>{t("Color")}</dt><dd>{trackingResult.computer.color}</dd></div>
+        {repair && <div><dt>{t("Ticket")}</dt><dd>{repair.ticket}</dd></div>}
+        {repair && <div><dt>{t("Current status")}</dt><dd><span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span></dd></div>}
+        {repair && <div><dt>{t("Issue")}</dt><dd>{repair.issue}</dd></div>}
+        {repair && <div><dt>{t("Last updated")}</dt><dd>{new Date(repair.updatedAt).toLocaleString(language === "SO" ? "so-SO" : "en-US")}</dd></div>}
+      </dl>
+      {!repair && <p className="empty-state">{t("This computer is registered, but no repair ticket has been recorded yet.")}</p>}
+    </section>}
+    <small className="demo-note">{t("Keep your tracking ID private. It grants access to the linked student and computer status.")}</small>
+  </section></div>;
+}
+
+const navigation = [
+  ["dashboard", "Dashboard"], ["repairs", "Repairs"], ["students", "Students"],
+  ["computers", "Computers"], ["faculties", "Faculties & Departments"], ["users", "Users"],
+  ["reports", "Reports"], ["activity", "Activity Logs"], ["settings", "Settings"],
+  ["backup", "Backup"], ["about", "About Us"], ["tracking", "Public Tracking"]
+];
+
+const statusClass = status => status.toLowerCase().replaceAll(" ", "-");
+
+function App() {
+  const [page, setPage] = useState("Dashboard");
+  const [language, setLanguage] = useState("EN");
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [modal, setModal] = useState("");
+  const [newRepairRegistration, setNewRepairRegistration] = useState(false);
+  const [repairAccessories, setRepairAccessories] = useState([]);
+  const [repairs, setRepairs] = useState([]);
+  const [dashboardSummary, setDashboardSummary] = useState(null);
+  const [dashboardError, setDashboardError] = useState("");
+  const [repairsLoading, setRepairsLoading] = useState(true);
+  const [repairsError, setRepairsError] = useState("");
+  const [users, setUsers] = useState([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState("");
+  const [technicians, setTechnicians] = useState([]);
+  const [faculties, setFaculties] = useState([]);
+  const [students, setStudents] = useState([]);
+  const [repairStudents, setRepairStudents] = useState([]);
+  const [computers, setComputers] = useState([]);
+  const [institutionLoading, setInstitutionLoading] = useState(false);
+  const [institutionError, setInstitutionError] = useState("");
+  const [institutionSearch, setInstitutionSearch] = useState("");
+  const [notice, setNotice] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [selectedRepair, setSelectedRepair] = useState("");
+  const [editingItem, setEditingItem] = useState(null);
+  const [selectedFacultyId, setSelectedFacultyId] = useState("");
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
+  const [selectedStudentId, setSelectedStudentId] = useState("");
+  const [selectedRepairStudentId, setSelectedRepairStudentId] = useState("");
+  const [newAccountRole, setNewAccountRole] = useState("technician");
+  const [authState, setAuthState] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [signupMode, setSignupMode] = useState(false);
+  const [modalError, setModalError] = useState("");
+  const [trackingResult, setTrackingResult] = useState(null);
+  const [trackingError, setTrackingError] = useState("");
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const t = (text, values) => translate(language, text, values);
+  const locale = language === "SO" ? "so-SO" : "en-US";
+  const notify = (text, values = {}, translatedValues = []) => setNotice({ text, values, translatedValues });
+  const noticeText = notice && t(notice.text, Object.fromEntries(
+    Object.entries(notice.values).map(([key, value]) => [
+      key, notice.translatedValues.includes(key) ? t(value) : value
+    ])
+  ));
+
+  useEffect(() => {
+    document.documentElement.lang = language === "SO" ? "so" : "en";
+  }, [language]);
+
+  const loadRepairs = useCallback(async () => {
+    setRepairsLoading(true);
+    setRepairsError("");
+    try {
+      setRepairs(await listRepairs());
+    } catch (error) {
+      setRepairsError(error.message);
+    } finally {
+      setRepairsLoading(false);
+    }
+  }, []);
+
+  const loadDashboard = useCallback(async () => {
+    setDashboardError("");
+    try {
+      setDashboardSummary(await getDashboardSummary());
+    } catch (error) {
+      setDashboardError(error.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    getSession().then(state => {
+      if (!active) return;
+      setAuthState(state);
+      if (state.authenticated && state.user.role !== "customer") {
+        void loadRepairs();
+        void loadDashboard();
+      }
+    }).catch(error => {
+      if (active) setAuthError(error.message);
+    }).finally(() => {
+      if (active) setAuthLoading(false);
+    });
+    return () => { active = false; };
+  }, [loadDashboard, loadRepairs]);
+
+  const loadUsers = useCallback(async () => {
+    setUsersLoading(true);
+    setUsersError("");
+    try {
+      setUsers(await listUsers());
+    } catch (error) {
+      setUsersError(error.message);
+    } finally {
+      setUsersLoading(false);
+    }
+  }, []);
+
+  const loadTechnicians = useCallback(async () => {
+    try {
+      setTechnicians(await listTechnicians());
+    } catch (error) {
+      setInstitutionError(error.message);
+    }
+  }, []);
+
+  const loadFaculties = useCallback(async () => {
+    setInstitutionLoading(true);
+    setInstitutionError("");
+    try {
+      setFaculties(await listFaculties());
+    } catch (error) {
+      setInstitutionError(error.message);
+    } finally {
+      setInstitutionLoading(false);
+    }
+  }, []);
+
+  const loadStudents = useCallback(async () => {
+    setInstitutionLoading(true);
+    setInstitutionError("");
+    try {
+      setStudents(await listStudents());
+    } catch (error) {
+      setInstitutionError(error.message);
+    } finally {
+      setInstitutionLoading(false);
+    }
+  }, []);
+
+  const loadComputers = useCallback(async () => {
+    setInstitutionLoading(true);
+    setInstitutionError("");
+    try {
+      setComputers(await listComputers());
+    } catch (error) {
+      setInstitutionError(error.message);
+    } finally {
+      setInstitutionLoading(false);
+    }
+  }, []);
+
+  const loadRepairStudents = useCallback(async () => {
+    setInstitutionLoading(true);
+    setInstitutionError("");
+    try {
+      setRepairStudents(await listRepairStudents());
+    } catch (error) {
+      setInstitutionError(error.message);
+    } finally {
+      setInstitutionLoading(false);
+    }
+  }, []);
+
+  const handleAuthSubmit = async event => {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError("");
+    const form = new FormData(event.currentTarget);
+    const input = {
+      email: form.get("email"),
+      password: form.get("password")
+    };
+    try {
+      const result = authState.setupRequired
+        ? await setupAdmin({ ...input, name: form.get("name") })
+        : signupMode
+          ? await signUpCustomer({ ...input, name: form.get("name") })
+          : await login(input);
+      setAuthState({ authenticated: true, setupRequired: false, user: result.user });
+      setSignupMode(false);
+      if (result.user.role !== "customer") {
+        await loadRepairs();
+        await loadDashboard();
+      }
+    } catch (error) {
+      setAuthError(error.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setAuthError("");
+    try {
+      await logout();
+      setAuthState({ authenticated: false, setupRequired: false, user: null });
+      setRepairs([]);
+      setDashboardSummary(null);
+      setUsers([]);
+      setTrackingResult(null);
+      setTrackingError("");
+      setPage("Dashboard");
+    } catch (error) {
+      setAuthError(error.message);
+    }
+  };
+
+  const handleCustomerLookup = async event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setTrackingLoading(true);
+    setTrackingError("");
+    setTrackingResult(null);
+    try {
+      setTrackingResult(await getCustomerComputer(form.get("trackingCode")));
+    } catch (error) {
+      setTrackingError(error.message);
+    } finally {
+      setTrackingLoading(false);
+    }
+  };
+
+  const counts = useMemo(() => dashboardSummary?.repairs || ({
+    total: repairs.length,
+    received: repairs.filter(row => row.status === "Received").length,
+    progress: repairs.filter(row => row.status === "In Progress").length,
+    completed: repairs.filter(row => row.status === "Completed").length,
+    unrepairable: repairs.filter(row => row.status === "Unrepairable").length
+  }), [dashboardSummary, repairs]);
+  const notificationItems = useMemo(() => getRecentRepairUpdates(repairs), [repairs]);
+
+  const openAction = (action, item = null) => {
+    setModal(action);
+    if (action === "Create User") setNewAccountRole("technician");
+    setEditingItem(action === "Add Department" ? null : item);
+    setSelectedFacultyId(String(action === "Add Department" ? item?.id || "" : item?.facultyId || ""));
+    setSelectedDepartmentId(String(item?.departmentId || ""));
+    setSelectedStudentId(String(item?.studentId || ""));
+    setSelectedRepairStudentId("");
+    setNotice(null);
+    setRepairsError("");
+    setModalError("");
+    setInstitutionError("");
+    if (action === "New Repair Ticket") {
+      setNewRepairRegistration(false);
+      setRepairAccessories([]);
+      void loadComputers();
+      void loadRepairStudents();
+      void loadTechnicians();
+      void loadFaculties();
+    }
+    if (action === "Register Student" || action === "Edit Student") void loadFaculties();
+    if (action === "Add Computer") void loadFaculties();
+    if (action === "Edit Computer") void loadStudents();
+  };
+  const updateRepairAccessory = (index, field, value) => {
+    setRepairAccessories(items => items.map((item, itemIndex) => itemIndex === index
+      ? { ...item, [field]: value }
+      : item));
+  };
+  const updateRepairStatus = async (ticket, nextStatus) => {
+    setRepairsError("");
+    try {
+      const updated = await updateRepairStatusApi(ticket, nextStatus);
+      setRepairs(rows => rows.map(repair => repair.ticket === ticket ? updated : repair));
+      void loadDashboard();
+      notify("{ticket} moved to {status}.", { ticket, status: nextStatus }, ["status"]);
+    } catch (error) {
+      setRepairsError(error.message);
+    }
+  };
+  const markRepairReturned = async ticket => {
+    setRepairsError("");
+    try {
+      const updated = await markRepairReturnedApi(ticket);
+      setRepairs(rows => rows.map(repair => repair.ticket === ticket ? updated : repair));
+      void loadDashboard();
+      notify("{ticket}: customer pickup recorded.", { ticket });
+    } catch (error) {
+      setRepairsError(error.message);
+    }
+  };
+  const deleteRepairRecord = async repair => {
+    if (!window.confirm(t("Permanently delete {ticket}, its repair history, and accessories? This cannot be undone.", { ticket: repair.ticket }))) return;
+    setRepairsError("");
+    try {
+      await deleteRepairApi(repair.ticket);
+      setRepairs(rows => rows.filter(row => row.ticket !== repair.ticket));
+      setSelectedRepair(current => current === repair.ticket ? "" : current);
+      void loadDashboard();
+      notify("{ticket} was deleted.", { ticket: repair.ticket });
+    } catch (error) {
+      setRepairsError(error.message);
+    }
+  };
+  const deleteStudentRecord = async student => {
+    if (!window.confirm(t("Permanently delete student {name}? Deletion is blocked while computers or repair tickets are linked.", { name: student.fullName }))) return;
+    setInstitutionError("");
+    try {
+      await deleteStudent(student.id);
+      setStudents(rows => rows.filter(row => row.id !== student.id));
+      setRepairStudents(rows => rows.filter(row => row.id !== student.id));
+      void loadDashboard();
+      notify("{name} was deleted.", { name: student.fullName });
+    } catch (error) {
+      setInstitutionError(error.message);
+    }
+  };
+  const deleteComputerRecord = async computer => {
+    const computerLabel = `COMP-${String(computer.id).padStart(4, "0")}`;
+    if (!window.confirm(t("Permanently delete computer {computer}? Deletion is blocked while repair tickets are linked.", { computer: computerLabel }))) return;
+    setInstitutionError("");
+    try {
+      await deleteComputer(computer.id);
+      setComputers(rows => rows.filter(row => row.id !== computer.id));
+      void loadDashboard();
+      notify("Computer {computer} was deleted.", { computer: computerLabel });
+    } catch (error) {
+      setInstitutionError(error.message);
+    }
+  };
+  const deleteFacultyRecord = async faculty => {
+    if (!window.confirm(t("Permanently delete faculty {name}? Deletion is blocked while departments or students are linked.", { name: faculty.name }))) return;
+    setInstitutionError("");
+    try {
+      await deleteFaculty(faculty.id);
+      setFaculties(rows => rows.filter(row => row.id !== faculty.id));
+      void loadDashboard();
+      notify("Faculty {name} was deleted.", { name: faculty.name });
+    } catch (error) {
+      setInstitutionError(error.message);
+    }
+  };
+  const deleteDepartmentRecord = async (facultyId, department) => {
+    if (!window.confirm(t("Permanently delete department {name}? Deletion is blocked while students are linked.", { name: department.name }))) return;
+    setInstitutionError("");
+    try {
+      await deleteDepartment(department.id);
+      setFaculties(rows => rows.map(faculty => faculty.id === facultyId
+        ? { ...faculty, departments: faculty.departments.filter(row => row.id !== department.id) }
+        : faculty));
+      void loadDashboard();
+      notify("Department {name} was deleted.", { name: department.name });
+    } catch (error) {
+      setInstitutionError(error.message);
+    }
+  };
+  const deleteAccount = async account => {
+    const accountLabel = account.accountType === "customer" ? "customer account" : "staff account";
+    if (!window.confirm(t("Permanently delete {accountType} for {name}? This action cannot be undone.", { accountType: t(accountLabel), name: account.name }))) return;
+    setUsersError("");
+    try {
+      if (account.accountType === "customer") await deleteCustomerAccountApi(account.id);
+      else await deleteUserApi(account.id);
+      setUsers(rows => rows.filter(row => row.id !== account.id || row.accountType !== account.accountType));
+      void loadTechnicians();
+      notify("Account for {name} was deleted.", { name: account.name });
+    } catch (error) {
+      setUsersError(error.message);
+    }
+  };
+  const issueTrackingId = async computer => {
+    if (computer.trackingCodeIssued && !window.confirm(t("Reissuing this ID will invalidate the customer's current tracking ID. Continue?"))) return;
+    setInstitutionError("");
+    try {
+      const { computer: updatedComputer, trackingCode } = await issueComputerTrackingIdApi(computer.id);
+      setComputers(rows => rows.map(row => row.id === updatedComputer.id ? updatedComputer : row));
+      notify("Give the customer this tracking ID: {code}", { code: trackingCode });
+    } catch (error) {
+      setInstitutionError(error.message);
+    }
+  };
+  const submitAction = async event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    let completionNotice = { text: "{item} saved successfully.", values: { item: modal }, translatedValues: ["item"] };
+    if (modal === "New Repair Ticket") {
+      setRepairsError("");
+      try {
+        const accessories = repairAccessories.map(({ type, color }) => ({ type, color }));
+        let repair;
+        if (newRepairRegistration) {
+          const facultyId = form.get("facultyId");
+          const departmentId = form.get("departmentId");
+          const registration = await createRepairIntakeApi({
+            student: {
+              studentId: form.get("studentId"),
+              fullName: form.get("fullName"),
+              phone: form.get("phone"),
+              semester: form.get("semester"),
+              facultyId: facultyId === "__new__" ? null : facultyId,
+              newFacultyName: facultyId === "__new__" ? form.get("newFacultyName") : null,
+              departmentId: departmentId === "__new__" ? null : departmentId,
+              newDepartmentName: departmentId === "__new__" ? form.get("newDepartmentName") : null
+            },
+            computer: {
+              computerType: form.get("computerType"),
+              brand: form.get("brand"),
+              color: form.get("color")
+            },
+            repair: {
+              category: form.get("category"),
+              issue: form.get("issue"),
+              description: form.get("description"),
+              accessories,
+              technicianUserId: form.get("technicianUserId") || null
+            }
+          });
+          const { student, computer, createdStudent } = registration;
+          repair = registration.repair;
+          if (!computer.trackingCode) throw new Error("Repair saved, but no customer tracking ID was returned. Contact an administrator.");
+          completionNotice = {
+            text: createdStudent
+              ? "Repair ticket {ticket} created with a new student record. Customer tracking ID: {code}"
+              : "Repair ticket {ticket} created for the existing student. Customer tracking ID: {code}",
+            values: { ticket: repair.ticket, code: computer.trackingCode },
+            translatedValues: []
+          };
+          setComputers(rows => [computer, ...rows.filter(row => row.id !== computer.id)]);
+          setRepairStudents(rows => rows.some(row => row.id === student.id)
+            ? rows.map(row => row.id === student.id
+              ? { id: student.id, fullName: student.fullName, faculty: student.faculty, department: student.department }
+              : row)
+            : [{ id: student.id, fullName: student.fullName, faculty: student.faculty, department: student.department }, ...rows]);
+          if (user?.role === "admin") {
+            setStudents(rows => rows.some(row => row.id === student.id)
+              ? rows.map(row => row.id === student.id ? student : row)
+              : [student, ...rows]);
+          }
+          void loadFaculties();
+        } else {
+          repair = await createRepairApi({
+            studentRecordId: form.get("studentRecordId"),
+            computerRecordId: form.get("computerRecordId"),
+            category: form.get("category"),
+            issue: form.get("issue"),
+            description: form.get("description"),
+            accessories,
+            technicianUserId: form.get("technicianUserId") || null
+          });
+        }
+        setRepairs(rows => [repair, ...rows]);
+        void loadDashboard();
+      } catch (error) {
+        setRepairsError(error.message);
+        return;
+      }
+    } else if (modal === "Create User") {
+      setModalError("");
+      try {
+        const input = {
+          name: form.get("name"),
+          email: form.get("email"),
+          password: form.get("password")
+        };
+        const role = form.get("role");
+        const created = role === "customer"
+          ? await createCustomerAccountApi(input)
+          : await createUserApi({ ...input, role });
+        const account = { ...created, accountType: role === "customer" ? "customer" : "staff" };
+        setUsers(rows => [...rows, account].sort((a, b) => a.name.localeCompare(b.name)));
+        void loadTechnicians();
+      } catch (error) {
+        setModalError(error.message);
+        return;
+      }
+    } else if (modal === "Edit User") {
+      setModalError("");
+      try {
+        const editingSelf = editingItem.accountType === "staff" && editingItem.id === authState?.user?.id;
+        const input = {
+          name: form.get("name"),
+          email: form.get("email"),
+          active: editingSelf ? editingItem.active : form.get("active") === "true",
+          password: editingSelf ? undefined : (form.get("password") || undefined)
+        };
+        if (editingItem.accountType === "staff") {
+          input.role = editingSelf ? editingItem.role : form.get("role");
+        }
+        const updated = editingItem.accountType === "customer"
+          ? await updateCustomerAccountApi(editingItem.id, input)
+          : await updateUserApi(editingItem.id, input);
+        const account = { ...updated, accountType: editingItem.accountType };
+        setUsers(rows => rows.map(row => row.id === account.id && row.accountType === account.accountType ? account : row));
+        if (editingSelf) setAuthState(state => ({ ...state, user: { ...state.user, ...updated } }));
+        if (editingItem.accountType === "staff") void loadTechnicians();
+      } catch (error) {
+        setModalError(error.message);
+        return;
+      }
+    } else if (modal === "Add Faculty" || modal === "Edit Faculty") {
+      setModalError("");
+      try {
+        const input = {
+          name: form.get("name"),
+          active: form.get("active") === "true"
+        };
+        const saved = editingItem
+          ? await updateFaculty(editingItem.id, input)
+          : await createFaculty(input);
+        setFaculties(rows => editingItem
+          ? rows.map(row => row.id === saved.id ? saved : row)
+          : [...rows, saved].sort((a, b) => a.name.localeCompare(b.name)));
+        void loadDashboard();
+      } catch (error) {
+        setModalError(error.message);
+        return;
+      }
+    } else if (modal === "Add Department" || modal === "Edit Department") {
+      setModalError("");
+      try {
+        const input = {
+          facultyId: editingItem?.facultyId || form.get("facultyId"),
+          name: form.get("name"),
+          active: form.get("active") === "true"
+        };
+        const saved = editingItem
+          ? await updateDepartment(editingItem.id, input)
+          : await createDepartment(input);
+        setFaculties(rows => rows.map(faculty => faculty.id === saved.facultyId
+          ? { ...faculty, departments: editingItem
+            ? faculty.departments.map(department => department.id === saved.id ? saved : department)
+            : [...faculty.departments, saved].sort((a, b) => a.name.localeCompare(b.name)) }
+          : faculty));
+        void loadDashboard();
+      } catch (error) {
+        setModalError(error.message);
+        return;
+      }
+    } else if (modal === "Register Student" || modal === "Edit Student") {
+      setModalError("");
+      try {
+        const input = {
+          studentId: form.get("studentId"),
+          fullName: form.get("fullName"),
+          facultyId: form.get("facultyId"),
+          departmentId: form.get("departmentId"),
+          phone: form.get("phone"),
+          semester: form.get("semester")
+        };
+        const saved = editingItem
+          ? await updateStudent(editingItem.id, input)
+          : await createStudent(input);
+        setStudents(rows => editingItem
+          ? rows.map(row => row.id === saved.id ? saved : row)
+          : [saved, ...rows]);
+        void loadDashboard();
+      } catch (error) {
+        setModalError(error.message);
+        return;
+      }
+    } else if (modal === "Add Computer" || modal === "Edit Computer") {
+      setModalError("");
+      try {
+        if (editingItem) {
+          const saved = await updateComputer(editingItem.id, {
+            studentId: form.get("studentId"),
+            computerType: form.get("computerType"),
+            brand: form.get("brand"),
+            color: form.get("color")
+          });
+          setComputers(rows => rows.map(row => row.id === saved.id ? saved : row));
+        } else {
+          const registration = await registerComputerWithStudent({
+            student: {
+              studentId: form.get("studentId"),
+              fullName: form.get("fullName"),
+              facultyId: form.get("facultyId"),
+              departmentId: form.get("departmentId"),
+              phone: form.get("phone"),
+              semester: form.get("semester")
+            },
+            computer: {
+              computerType: form.get("computerType"),
+              brand: form.get("brand"),
+              color: form.get("color")
+            }
+          });
+          const { student, computer } = registration;
+          if (!computer.trackingCode) throw new Error("Computer registered, but no customer tracking ID was returned. Contact an administrator before giving the computer to the customer.");
+          completionNotice = {
+            text: registration.createdStudent
+              ? "Computer registered; the student was automatically added. Customer tracking ID: {code}"
+              : "Computer registered and linked to the existing student. Customer tracking ID: {code}",
+            values: { code: computer.trackingCode },
+            translatedValues: []
+          };
+          setStudents(rows => rows.some(row => row.id === student.id)
+            ? rows.map(row => row.id === student.id ? student : row)
+            : [student, ...rows]);
+          setComputers(rows => [computer, ...rows]);
+          setRepairStudents(rows => rows.some(row => row.id === student.id)
+            ? rows.map(row => row.id === student.id
+              ? { id: student.id, fullName: student.fullName, faculty: student.faculty, department: student.department }
+              : row)
+            : [{ id: student.id, fullName: student.fullName, faculty: student.faculty, department: student.department }, ...rows]);
+          void loadDashboard();
+        }
+      } catch (error) {
+        setModalError(error.message);
+        return;
+      }
+    }
+    notify(completionNotice.text, completionNotice.values, completionNotice.translatedValues);
+    setModal("");
+  };
+
+  const columns = {
+    Repairs: [["ticket", "Ticket #"], ["student", "Student Name"], ["computer", "Device"], ["issue", "Issue"], ["category", "Category"], ["technician", "Technician"], ["receivedAt", "Received"], ["status", "Status"]],
+    Students: [["studentId", "Student ID"], ["fullName", "Full Name"], ["faculty", "Faculty"], ["department", "Department"], ["phone", "Phone"], ["semester", "Semester"]],
+    Computers: [["id", "Computer #"], ["computerType", "Type"], ["brand", "Brand"], ["color", "Color"], ["studentName", "Student"]],
+    Users: [["name", "Name"], ["email", "Email"], ["role", "Role"], ["active", "Active"]]
+  };
+  const rowsForPage = page === "Repairs" ? repairs : page === "Students" ? students : page === "Computers" ? computers : page === "Users" ? users : [];
+  const headings = columns[page];
+  const user = authState?.user;
+  const canWorkRepairs = user?.role === "admin" || user?.role === "technician";
+  const canManageInstitutions = user?.role === "admin";
+  const canManageUsers = user?.role === "admin";
+  const hasActionsColumn = (page === "Students" && canManageInstitutions)
+    || (page === "Computers" && canWorkRepairs)
+    || (page === "Repairs" && canManageInstitutions)
+    || (page === "Users" && canManageUsers);
+  const adminCount = users.filter(account => account.role === "admin").length;
+  const editingOwnAccount = editingItem?.accountType === "staff" && editingItem.id === user?.id;
+  const navigationByRole = {
+    admin: navigation,
+    technician: navigation.filter(([key]) => ["dashboard", "repairs", "computers"].includes(key)),
+    viewer: navigation.filter(([key]) => ["dashboard", "repairs", "reports"].includes(key))
+  };
+  const visibleNavigation = user ? navigationByRole[user.role] || [] : [];
+  const filteredRows = page === "Students" || page === "Computers"
+    ? rowsForPage.filter(row => Object.values(row)
+      .some(value => String(value ?? "").toLowerCase().includes(institutionSearch.toLowerCase())))
+    : rowsForPage;
+  const modalStudentFaculty = faculties.find(faculty => String(faculty.id) === String(selectedFacultyId));
+  const modalDepartments = modalStudentFaculty?.departments
+    .filter(department => department.active || department.id === editingItem?.departmentId) || [];
+  const modalFaculties = faculties.filter(faculty => faculty.active || faculty.id === editingItem?.facultyId);
+  const activeFaculties = faculties.filter(faculty => faculty.active);
+  const repairComputers = selectedRepairStudentId
+    ? computers.filter(computer => computer.studentId === Number(selectedRepairStudentId))
+    : [];
+  const recentRepairs = dashboardSummary?.recentRepairs || repairs.slice(0, 7);
+  const recentComputers = dashboardSummary?.recentComputers || [];
+  const goToPage = target => {
+    setPage(target);
+    setMenuOpen(false);
+    setNotificationsOpen(false);
+    if (target === "Dashboard") {
+      void loadRepairs();
+      void loadDashboard();
+    }
+    if (target === "Reports") void loadDashboard();
+    if (target === "Users" && user?.role === "admin") void loadUsers();
+    if (target === "Faculties & Departments" && user?.role === "admin") void loadFaculties();
+    if (target === "Students" && canManageInstitutions) {
+      void loadStudents();
+      void loadFaculties();
+    }
+    if (target === "Computers" && canWorkRepairs) void loadComputers();
+  };
+  const toggleNotifications = () => {
+    const opening = !notificationsOpen;
+    setNotificationsOpen(opening);
+    if (opening) void Promise.all([loadRepairs(), loadDashboard()]);
+  };
+  const retryInstitutionData = () => {
+    if (modal === "New Repair Ticket") {
+      void loadComputers();
+      void loadRepairStudents();
+      void loadTechnicians();
+      void loadFaculties();
+    } else if (page === "Faculties & Departments") void loadFaculties();
+    else if (page === "Students") {
+      void loadStudents();
+      void loadFaculties();
+    } else if (page === "Computers" || modal === "Add Computer" || modal === "Edit Computer") void loadComputers();
+    else if (modal === "Register Student" || modal === "Edit Student") void loadFaculties();
+  };
+  const retrySession = async () => {
+    setAuthLoading(true);
+    setAuthError("");
+    try {
+      const state = await getSession();
+      setAuthState(state);
+      if (state.authenticated && state.user.role !== "customer") {
+        await Promise.all([loadRepairs(), loadDashboard()]);
+      }
+    } catch (error) {
+      setAuthError(error.message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+  const initials = user?.name.split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase() || "CA";
+
+  if (authLoading) return <AuthScreen language={language} onLanguageChange={setLanguage} loading busy={false} error={authError} onRetry={retrySession} signup={signupMode} onSignupChange={setSignupMode} />;
+  if (!authState) return <AuthScreen language={language} onLanguageChange={setLanguage} setupRequired={null} loading={false} busy={false} error={authError} onRetry={retrySession} signup={signupMode} onSignupChange={setSignupMode} />;
+  if (!authState.authenticated || !user) return <AuthScreen language={language} onLanguageChange={setLanguage} setupRequired={authState.setupRequired} loading={false} busy={authBusy} error={authError} signup={signupMode} onSubmit={handleAuthSubmit} onRetry={retrySession} onSignupChange={setSignupMode} />;
+  if (user.role === "customer") return <CustomerPortal
+    language={language}
+    onLanguageChange={setLanguage}
+    user={user}
+    onLogout={handleLogout}
+    onLookup={handleCustomerLookup}
+    trackingResult={trackingResult}
+    trackingError={trackingError}
+    trackingLoading={trackingLoading}
+  />;
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}>
+      <div className="brand"><div className="brand-logo"><Icon name="repair" size={23} /></div><div><strong>Caawiye Room</strong><small>SNU Computer Repair</small></div></div>
+      <nav className="side-nav" aria-label={t("Main navigation")}>
+        {visibleNavigation.map(([key, label]) => <button key={key} className={`nav-link ${page.toLowerCase() === label.toLowerCase() ? "selected" : ""}`} onClick={() => goToPage(label)}>
+          <Icon name={key} /><span>{t(label)}</span>{key === "tracking" && <span className="external">↗</span>}
+        </button>)}
+      </nav>
+      <div className="sidebar-profile"><span className="avatar">{initials}</span><div><strong>{user.name}</strong><small>{t(user.role === "admin" ? "Super Administrator" : user.role)}</small></div></div>
+      <span className="version">v1.0.0</span>
+    </aside>
+    {menuOpen && <button className="mobile-scrim" aria-label={t("Close navigation")} onClick={() => setMenuOpen(false)} />}
+    <div className="main-area">
+      <header className="topbar">
+        <button className="menu-toggle" aria-label={t("Toggle navigation")} onClick={() => setMenuOpen(value => !value)}>☰</button>
+        <strong className="top-title">{t(page)}</strong>
+        <div className="top-actions">
+          <LanguageToggle language={language} onChange={setLanguage} />
+          <div className="notifications-wrap">
+            <button className="notification-button" aria-label={t("Notifications")} aria-expanded={notificationsOpen} onClick={toggleNotifications}>
+              <Icon name="notification" />{notificationItems.length > 0 && <span className="notification-count">{notificationItems.length}</span>}
+            </button>
+            {notificationsOpen && <section className="notification-panel" aria-label={t("Recent repair updates")}>
+              <div className="notification-heading"><h2>{t("Recent repair updates")}</h2><button type="button" aria-label={t("Close")} onClick={() => setNotificationsOpen(false)}>×</button></div>
+              {repairsLoading && notificationItems.length === 0
+                ? <p className="empty-state">{t("Loading repair tickets…")}</p>
+                : notificationItems.length > 0 ? <ul>
+                {notificationItems.map(repair => <li key={repair.ticket}>
+                  <button type="button" className="notification-item" onClick={() => { setSelectedRepair(repair.ticket); setNotificationsOpen(false); }}>
+                    <span><strong>{repair.ticket}</strong> · {repair.student}</span>
+                    <span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span>
+                    <small>{t("Updated {date}", { date: new Date(repair.updatedAt || repair.receivedAt).toLocaleString(locale) })}</small>
+                  </button>
+                </li>)}
+              </ul> : <p className="empty-state">{t("No repair notifications yet.")}</p>}
+              <button type="button" className="notification-all" onClick={() => goToPage("Repairs")}>{t("View all repairs")}</button>
+            </section>}
+          </div>
+          <div className="account-button"><span className="avatar">{initials}</span><span><strong>{user.name}</strong><small>{t(user.role === "admin" ? "Super Administrator" : user.role)}</small></span></div>
+          <button className="logout-button" onClick={handleLogout}>{t("Sign out")}</button>
+        </div>
+      </header>
+      <main className="content">
+        {notice && <div className="notice" role="status">{noticeText}<button onClick={() => setNotice(null)} aria-label={t("Dismiss")}>×</button></div>}
+        {authError && <div className="api-error" role="alert">{t(authError)}</div>}
+        {page === "Dashboard" && dashboardError && <div className="api-error" role="alert">{t(dashboardError)}<button onClick={loadDashboard}>{t("Retry")}</button></div>}
+        {repairsLoading && <div className="notice" role="status">{t("Loading repair tickets…")}</div>}
+        {repairsError && <div className="api-error" role="alert">{t(repairsError)}{!modal && <button onClick={loadRepairs}>{t("Retry")}</button>}</div>}
+        {page === "Users" && usersError && <div className="api-error" role="alert">{t(usersError)}<button onClick={loadUsers}>{t("Retry")}</button></div>}
+        {page === "Users" && usersLoading && <div className="notice" role="status">{t("Loading user accounts…")}</div>}
+        {institutionError && <div className="api-error" role="alert">{t(institutionError)}<button onClick={retryInstitutionData}>{t("Retry")}</button></div>}
+        {institutionLoading && <div className="notice" role="status">{t("Loading records…")}</div>}
+        {page === "Dashboard" ? <>
+          <div className="welcome"><h1>{t("Welcome back, {name}", { name: user.name })} <span aria-hidden="true">👋</span></h1><p>{t("Live totals from the repair center database")}</p></div>
+          <section className="stats-grid" aria-label={t("Repair overview")}>
+            {[
+              ["Total Repairs", counts.total, "repairs", "teal"],
+              ["Received", counts.received, "computers", "blue"],
+              ["In Progress", counts.progress, "clock", "orange"],
+              ["Completed", counts.completed, "check", "green"],
+              ["Unrepairable", counts.unrepairable, "trend", "red"]
+            ].map(([label, value, icon, color]) => <article className="stat-card" key={label}>
+              <span className={`stat-icon ${color}`}><Icon name={icon} /></span><strong className="stat-value">{value}</strong><span className="stat-label">{t(label)}</span>
+            </article>)}
+          </section>
+          <div className="dashboard-grid">
+            <section className="panel recent-panel">
+              <div className="panel-heading"><h2>{t("Recent Repairs")}</h2><button className="text-link" onClick={() => goToPage("Repairs")}>{t("View All")}</button></div>
+              <div className="table-scroll"><table><thead><tr>{["Ticket #", "Student Name", "Faculty", "Category", "Status"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+                <tbody>{recentRepairs.map(row => <tr key={row.ticket}>
+                  <td className="ticket-number">{row.ticket}</td><td className="student-name">{row.student}</td><td className="faculty-name">{row.faculty}</td>
+                  <td><span className={`category category-${row.category.startsWith("Hardware") ? "hardware" : "software"}`}>{t(row.category)}</span></td>
+                  <td><span className={`status status-${statusClass(row.status)}`}>{t(row.status)}</span></td>
+                </tr>)}{recentRepairs.length === 0 && !repairsLoading && <tr><td colSpan="5">{t("No repair tickets have been registered.")}</td></tr>}</tbody></table></div>
+            </section>
+            <aside className="panel quick-panel">
+              <h2>{t("Quick Actions")}</h2>
+              {canWorkRepairs && <div className="quick-actions">
+                <button className="quick-action primary-action" onClick={() => openAction("New Repair Ticket")}><Icon name="plus" />{t("New Repair Ticket")}</button>
+                {user.role === "admin" && <button className="quick-action" onClick={() => openAction("Register Student")}><Icon name="students" />{t("Register Student")}</button>}
+                {canWorkRepairs && <>
+                  <button className="quick-action" onClick={() => openAction("Add Computer")}><Icon name="computers" />{t("Add Computer")}</button>
+                </>}
+              </div>}
+              <div className="month-summary"><h3>{t("DATABASE TOTALS")}</h3>
+                <p><i className="dot green-dot" />{t("Registered students")} <strong>{dashboardSummary?.students ?? "—"}</strong></p>
+                <p><i className="dot orange-dot" />{t("Registered computers")} <strong>{dashboardSummary?.computers ?? "—"}</strong></p>
+                <p><i className="dot gray-dot" />{t("Active faculties")} <strong>{dashboardSummary?.faculties ?? "—"}</strong></p>
+              </div>
+            </aside>
+          </div>
+          <section className="panel inventory-panel">
+            <div className="panel-heading"><h2>{t("Registered Computers")}</h2>{canWorkRepairs && <button className="text-link" onClick={() => goToPage("Computers")}>{t("View All")}</button>}</div>
+            <div className="table-scroll"><table><thead><tr>{["Computer #", "Student", "Type", "Brand", "Color"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+              <tbody>{recentComputers.map(computer => <tr key={computer.id}>
+                <td className="ticket-number">COMP-{String(computer.id).padStart(4, "0")}</td>
+                <td>{computer.studentName || t("Restricted")}</td><td>{computer.computerType}</td><td>{computer.brand}</td><td>{computer.color}</td>
+              </tr>)}{recentComputers.length === 0 && !institutionLoading && <tr><td colSpan="5">{t("No computers have been registered.")}</td></tr>}</tbody>
+            </table></div>
+          </section>
+        </> : page === "Faculties & Departments" ? <section className="panel listing-panel">
+          <div className="panel-heading"><h1>{t("Faculties & Departments")}</h1>
+            <button className="primary-action small-action" onClick={() => openAction("Add Faculty")}><Icon name="plus" />{t("Add faculty")}</button>
+          </div>
+          <div className="organization-list">
+            {faculties.map(faculty => <article className="organization-card" key={faculty.id}>
+              <div className="organization-heading">
+                <div><h2>{faculty.name}</h2><span className={`organization-state ${faculty.active ? "active" : ""}`}>{t(faculty.active ? "Active" : "Inactive")}</span></div>
+                <div className="organization-actions">
+                  <button className="small-action" onClick={() => openAction("Add Department", faculty)}>{t("Add department")}</button>
+                  <button className="small-action" onClick={() => openAction("Edit Faculty", faculty)}>{t("Edit faculty")}</button>
+                  <button className="small-action danger-action" onClick={() => deleteFacultyRecord(faculty)}>{t("Delete faculty")}</button>
+                </div>
+              </div>
+              {faculty.departments.length > 0 ? <ul className="department-list">
+                {faculty.departments.map(department => <li key={department.id}>
+                  <span>{department.name}<small className={`organization-state ${department.active ? "active" : ""}`}>{t(department.active ? "Active" : "Inactive")}</small></span>
+                  <div className="organization-actions">
+                    <button className="small-action" onClick={() => openAction("Edit Department", department)}>{t("Edit")}</button>
+                    <button className="small-action danger-action" onClick={() => deleteDepartmentRecord(faculty.id, department)}>{t("Delete")}</button>
+                  </div>
+                </li>)}
+              </ul> : <p className="empty-state">{t("No departments yet.")}</p>}
+            </article>)}
+            {faculties.length === 0 && !institutionLoading && <p className="empty-state">{t("No faculties have been added. Add a faculty to start registering students.")}</p>}
+          </div>
+        </section> : headings ? <section className="panel listing-panel">
+          <div className="panel-heading"><h1>{t(page)}</h1>
+            {(page === "Students" || page === "Computers") && <div className="listing-actions">
+              <input className="search-input" type="search" value={institutionSearch} onChange={event => setInstitutionSearch(event.target.value)} placeholder={t(page === "Students" ? "Search students" : "Search computers")} aria-label={t(page === "Students" ? "Search students" : "Search computers")} />
+              {(page === "Students" && canManageInstitutions || page === "Computers" && canWorkRepairs) && <button className="primary-action small-action" onClick={() => openAction(page === "Students" ? "Register Student" : "Add Computer")}><Icon name="plus" />{t(page === "Students" ? "Add Student" : "Add Computer")}</button>}
+            </div>}
+            {page === "Users" && <button className="primary-action small-action" onClick={() => openAction("Create User")}><Icon name="plus" />{t("Add account")}</button>}
+            {page === "Repairs" && canWorkRepairs && <button className="primary-action small-action" onClick={() => openAction("New Repair Ticket")}><Icon name="plus" />{t("New Repair Ticket")}</button>}
+          </div>
+          <div className="table-scroll"><table><thead><tr>{headings.map(([, title]) => <th key={title}>{t(title)}</th>)}{hasActionsColumn && <th>{t("Actions")}</th>}</tr></thead><tbody>
+            {filteredRows.map((row, i) => <tr key={row.ticket || `${row.accountType || page}-${row.id || i}`}>{headings.map(([key]) => <td key={key}>
+              {key === "ticket" ? <button className="ticket-open" onClick={() => setSelectedRepair(row.ticket)}>{row[key]}</button>
+                : key === "status" && page === "Repairs" ? <div className="repair-status-cell">
+                  <span className={`status status-${statusClass(row[key])}`}>{t(row[key])}</span>
+                  {canWorkRepairs && getAllowedStatusTransitions(row.status).length > 0 && <select aria-label={t("Update status for {ticket}", { ticket: row.ticket })} value="" onChange={event => updateRepairStatus(row.ticket, event.target.value)}>
+                    <option value="">{t("Move to...")}</option>{getAllowedStatusTransitions(row.status).map(status => <option key={status} value={status}>{t(status)}</option>)}
+                  </select>}
+                  {canWorkRepairs && ["Completed", "Unrepairable"].includes(row.status) && (row.returnedAt
+                    ? <small className="pickup-status">{t("Picked up {date}", { date: new Date(row.returnedAt).toLocaleDateString(locale) })}</small>
+                    : <button className="small-action pickup-action" onClick={() => markRepairReturned(row.ticket)}>{t("Record customer pickup")}</button>)}
+                </div>
+                : key === "status" ? <span className={`status status-${statusClass(row[key])}`}>{t(row[key])}</span>
+                : key === "receivedAt" ? new Date(row[key]).toLocaleDateString(locale)
+                : key === "id" && page === "Computers" ? `COMP-${String(row.id).padStart(4, "0")}`
+                : key === "active" ? t(row[key] ? "Yes" : "No")
+                : key === "role" ? t(row[key] === "admin" ? "Super Administrator" : row[key])
+                : row[key]}</td>)}{(page === "Students" && canManageInstitutions || page === "Computers" && canWorkRepairs) && <td>
+                {page === "Students" && <button className="small-action" onClick={() => openAction("Edit Student", row)}>{t("Edit")}</button>}
+                  {page === "Students" && <button className="small-action danger-action" onClick={() => deleteStudentRecord(row)}>{t("Delete")}</button>}
+                  {page === "Computers" && <>{canManageInstitutions && <button className="small-action" onClick={() => openAction("Edit Computer", row)}>{t("Edit")}</button>}<button className="small-action" onClick={() => issueTrackingId(row)}>{t(row.trackingCodeIssued ? "Reissue tracking ID" : "Issue tracking ID")}</button>{canManageInstitutions && <button className="small-action danger-action" onClick={() => deleteComputerRecord(row)}>{t("Delete")}</button>}</>}
+                </td>}
+                {page === "Repairs" && canManageInstitutions && <td><button className="small-action danger-action" onClick={() => deleteRepairRecord(row)}>{t("Delete ticket")}</button></td>}
+                {page === "Users" && canManageUsers && <td>
+                  <button className="small-action" onClick={() => openAction("Edit User", row)}>{t("Manage")}</button>
+                  {!(row.accountType === "staff" && row.id === user.id) && <button className="small-action danger-action" onClick={() => deleteAccount(row)}>{t("Delete")}</button>}
+                </td>}</tr>)}
+            {page === "Repairs" && repairs.length === 0 && !repairsLoading && <tr><td colSpan={headings.length + Number(hasActionsColumn)}>{t("No repair tickets have been registered.")}</td></tr>}
+            {page === "Users" && users.length === 0 && !usersLoading && <tr><td colSpan={headings.length + Number(hasActionsColumn)}>{t("No user accounts to display.")}</td></tr>}
+            {(page === "Students" || page === "Computers") && filteredRows.length === 0 && !institutionLoading && <tr><td colSpan={headings.length + ((page === "Students" && canManageInstitutions || page === "Computers" && canWorkRepairs) ? 1 : 0)}>{t(institutionSearch ? "No matching records." : page === "Students" ? "No students have been registered." : "No computers have been registered.")}</td></tr>}
+          </tbody></table></div>
+        </section> : <section className="panel simple-section"><div className="section-icon"><Icon name={navigation.find(([key, label]) => label === page)?.[0] || "about"} size={28} /></div><h1>{t(page)}</h1><p>{t("This section is ready for your repair center records and workflows.")}</p>{page === "Reports" && <div className="report-stats">{[["Repairs recorded", counts.total], ["Students registered", dashboardSummary?.students ?? "—"], ["Computers tracked", dashboardSummary?.computers ?? "—"]].map(([label, value]) => <div key={label}><span>{t(label)}</span><strong>{value}</strong></div>)}</div>}</section>}
+      </main>
+    </div>
+    {modal && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setModal(""); }}>
+      <form className="modal" onSubmit={submitAction}>
+        <div className="modal-heading"><h2>{t(modal)}</h2><button type="button" aria-label={t("Close")} onClick={() => setModal("")}>×</button></div>
+        {modal === "New Repair Ticket" ? <>
+          <label>{t("Intake type")}<select value={newRepairRegistration ? "new" : "existing"} onChange={event => setNewRepairRegistration(event.target.value === "new")}><option value="existing">{t("Use registered student and computer")}</option><option value="new">{t("Register student and computer with repair")}</option></select></label>
+          {newRepairRegistration ? <>
+            <h3 className="form-section-title">{t("Student information")}</h3>
+            <label>{t("Student ID")}<input name="studentId" required maxLength="80" /></label>
+            <label>{t("Full name")}<input name="fullName" required maxLength="160" /></label>
+            <label>{t("Faculty")}<select name="facultyId" required value={selectedFacultyId} onChange={event => {
+              const value = event.target.value;
+              setSelectedFacultyId(value);
+              setSelectedDepartmentId(value === "__new__" ? "__new__" : "");
+            }}><option value="">{t("Select a faculty")}</option>{activeFaculties.map(faculty => <option key={faculty.id} value={faculty.id}>{faculty.name}</option>)}<option value="__new__">{t("+ Add a faculty")}</option></select></label>
+            {selectedFacultyId === "__new__" && <label>{t("New faculty name")}<input name="newFacultyName" required maxLength="160" /></label>}
+            <label>{t("Department")}<select name="departmentId" required value={selectedDepartmentId} onChange={event => setSelectedDepartmentId(event.target.value)}><option value="">{t("Select a department")}</option>{modalDepartments.filter(department => department.active).map(department => <option key={department.id} value={department.id}>{department.name}</option>)}<option value="__new__">{t("+ Add a department")}</option></select></label>
+            {selectedDepartmentId === "__new__" && <label>{t("New department name")}<input name="newDepartmentName" required maxLength="160" /></label>}
+            <label>{t("Phone number")}<input name="phone" required maxLength="40" placeholder="+252 ..." /></label>
+            <label>{t("Semester")}<input name="semester" required maxLength="80" placeholder={t("e.g. Semester 1")} /></label>
+            <h3 className="form-section-title">{t("Computer information")}</h3>
+            <label>{t("Computer type")}<input name="computerType" required maxLength="80" placeholder={t("Laptop or desktop")} /></label>
+            <label>{t("Brand")}<input name="brand" required maxLength="100" /></label>
+            <label>{t("Color")}<input name="color" required maxLength="60" /></label>
+          </> : <>
+            <label>{t("Student record")}<select name="studentRecordId" required value={selectedRepairStudentId} onChange={event => setSelectedRepairStudentId(event.target.value)}><option value="">{t("Select a registered student")}</option>{repairStudents.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.department} · {student.faculty}</option>)}</select></label>
+            <label>{t("Registered computer")}<select key={selectedRepairStudentId} name="computerRecordId" required defaultValue=""><option value="">{t("Select one of this student’s computers")}</option>{repairComputers.map(computer => <option key={computer.id} value={computer.id}>COMP-{String(computer.id).padStart(4, "0")} · {computer.computerType} · {computer.brand}</option>)}</select></label>
+          </>}
+          <label>{t("Repair category")}<select name="category"><option value="Hardware">{t("Hardware")}</option><option value="Software">{t("Software")}</option><option value="Hardware &amp; Software">{t("Hardware & Software")}</option></select></label>
+          <label>{t("Issue summary")}<input name="issue" required placeholder={t("Briefly describe the issue")} /></label>
+          <label>{t("Issue details")}<textarea name="description" required rows="3" placeholder={t("Describe the reported problem")} /></label>
+          <fieldset className="accessory-section">
+            <legend>{t("Items brought with computer (optional)")}</legend>
+            <p>{t("Record each accessory’s type and color, such as a bag or charger.")}</p>
+            {repairAccessories.map((accessory, index) => <div className="accessory-row" key={index}>
+              <label>{t("Item type")}<input value={accessory.type} required maxLength="80" onChange={event => updateRepairAccessory(index, "type", event.target.value)} /></label>
+              <label>{t("Color")}<input value={accessory.color} required maxLength="60" onChange={event => updateRepairAccessory(index, "color", event.target.value)} /></label>
+              <button className="small-action" type="button" onClick={() => setRepairAccessories(items => items.filter((_, itemIndex) => itemIndex !== index))}>{t("Remove")}</button>
+            </div>)}
+            <button className="small-action" type="button" onClick={() => setRepairAccessories(items => [...items, { type: "", color: "" }])}>{t("Add item")}</button>
+          </fieldset>
+          {canWorkRepairs && <label>{t("Assigned technician")}<select name="technicianUserId" defaultValue=""><option value="">{t("Unassigned")}</option>{technicians.map(technician => <option key={technician.id} value={technician.id}>{technician.name}</option>)}</select></label>}
+        </> : modal === "Add Faculty" || modal === "Edit Faculty" ? <>
+          <label>{t("Faculty name")}<input name="name" required maxLength="160" defaultValue={editingItem?.name || ""} /></label>
+          {editingItem && <label>{t("Status")}<select name="active" defaultValue={String(editingItem.active)}><option value="true">{t("Active")}</option><option value="false">{t("Inactive")}</option></select></label>}
+        </> : modal === "Add Department" || modal === "Edit Department" ? <>
+          {!editingItem && <label>{t("Faculty")}<select name="facultyId" required defaultValue={selectedFacultyId}><option value="" disabled>{t("Select a faculty")}</option>{activeFaculties.map(faculty => <option key={faculty.id} value={faculty.id}>{faculty.name}</option>)}</select></label>}
+          <label>{t("Department name")}<input name="name" required maxLength="160" defaultValue={editingItem?.name || ""} /></label>
+          {editingItem && <label>{t("Status")}<select name="active" defaultValue={String(editingItem.active)}><option value="true">{t("Active")}</option><option value="false">{t("Inactive")}</option></select></label>}
+        </> : modal === "Register Student" || modal === "Edit Student" ? <>
+          <label>{t("Full name")}<input name="fullName" required maxLength="160" defaultValue={editingItem?.fullName || ""} /></label>
+          <label>{t("Student ID")}<input name="studentId" required maxLength="80" defaultValue={editingItem?.studentId || ""} /></label>
+          <label>{t("Faculty")}<select name="facultyId" required value={selectedFacultyId} onChange={event => { setSelectedFacultyId(event.target.value); setSelectedDepartmentId(""); }}><option value="">{t("Select a faculty")}</option>{modalFaculties.map(faculty => <option key={faculty.id} value={faculty.id}>{faculty.name}</option>)}</select></label>
+          <label>{t("Department")}<select name="departmentId" required value={selectedDepartmentId} onChange={event => setSelectedDepartmentId(event.target.value)}><option value="">{t("Select a department")}</option>{modalDepartments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
+          <label>{t("Phone number")}<input name="phone" required maxLength="40" defaultValue={editingItem?.phone || ""} placeholder="+252 ..." /></label>
+          <label>{t("Semester")}<input name="semester" required maxLength="80" defaultValue={editingItem?.semester || ""} placeholder={t("e.g. Semester 1")} /></label>
+        </> : modal === "Add Computer" ? <>
+          <h3 className="form-section-title">{t("Student information")}</h3>
+          <label>{t("Student ID")}<input name="studentId" required maxLength="80" /></label>
+          <label>{t("Full name")}<input name="fullName" required maxLength="160" /></label>
+          <label>{t("Faculty")}<select name="facultyId" required value={selectedFacultyId} onChange={event => { setSelectedFacultyId(event.target.value); setSelectedDepartmentId(""); }}><option value="">{t("Select a faculty")}</option>{activeFaculties.map(faculty => <option key={faculty.id} value={faculty.id}>{faculty.name}</option>)}</select></label>
+          <label>{t("Department")}<select name="departmentId" required value={selectedDepartmentId} onChange={event => setSelectedDepartmentId(event.target.value)}><option value="">{t("Select a department")}</option>{modalDepartments.filter(department => department.active).map(department => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
+          <label>{t("Phone number")}<input name="phone" required maxLength="40" placeholder="+252 ..." /></label>
+          <label>{t("Semester")}<input name="semester" required maxLength="80" placeholder={t("e.g. Semester 1")} /></label>
+          <h3 className="form-section-title">{t("Computer information")}</h3>
+          <label>{t("Computer type")}<input name="computerType" required maxLength="80" placeholder={t("Laptop or desktop")} /></label>
+          <label>{t("Brand")}<input name="brand" required maxLength="100" /></label>
+          <label>{t("Color")}<input name="color" required maxLength="60" /></label>
+        </> : modal === "Edit Computer" ? <>
+          <label>{t("Student")}<select name="studentId" required value={selectedStudentId} onChange={event => setSelectedStudentId(event.target.value)}><option value="">{t("Select a student")}</option>{students.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.studentId}</option>)}</select></label>
+          <label>{t("Computer type")}<input name="computerType" required maxLength="80" defaultValue={editingItem?.computerType || ""} placeholder={t("Laptop or desktop")} /></label>
+          <label>{t("Brand")}<input name="brand" required maxLength="100" defaultValue={editingItem?.brand || ""} /></label>
+          <label>{t("Color")}<input name="color" required maxLength="60" defaultValue={editingItem?.color || ""} /></label>
+        </> : modal === "Create User" ? <>
+          <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>
+          <label>{t("Email")}<input name="email" type="email" autoComplete="username" required maxLength="254" /></label>
+          <label>{t(newAccountRole === "customer" ? "Six-digit customer PIN" : "Temporary password")}<input
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            inputMode={newAccountRole === "customer" ? "numeric" : undefined}
+            pattern={newAccountRole === "customer" ? "[0-9]{6}" : undefined}
+            required
+            minLength={newAccountRole === "customer" ? 6 : 12}
+            maxLength={newAccountRole === "customer" ? 6 : 128}
+          /></label>
+          <label>{t("Role")}<select name="role" value={newAccountRole} onChange={event => setNewAccountRole(event.target.value)}>
+            <option value="technician">{t("technician")}</option>
+            <option value="viewer">{t("Staff viewer")}</option>
+            <option value="customer">{t("Customer")}</option>
+            {adminCount < 2 && <option value="admin">{t("Super Administrator")}</option>}
+          </select></label>
+          {newAccountRole === "admin" && <small className="password-help">{t("{count}/2 Super Administrator accounts provisioned.", { count: adminCount })}</small>}
+          <small className="password-help">{t(newAccountRole === "customer" ? "Customer accounts can only use their tracking ID and six-digit PIN." : "Deliver the initial password through a separate secure channel.")}</small>
+        </> : modal === "Edit User" ? <>
+          <label>{t("Full name")}<input name="name" required minLength="2" maxLength="120" defaultValue={editingItem?.name || ""} /></label>
+          <label>{t("Email")}<input name="email" type="email" required maxLength="254" defaultValue={editingItem?.email || ""} /></label>
+          {editingItem?.accountType === "customer"
+            ? <small className="password-help">{t("Customer viewer account")}</small>
+            : editingOwnAccount
+              ? <small className="password-help">{t("Your Super Administrator role and active status are protected to prevent lockout.")}</small>
+              : <label>{t("Role")}<select name="role" defaultValue={editingItem?.role || "viewer"}>
+                <option value="technician">{t("technician")}</option>
+                <option value="viewer">{t("Staff viewer")}</option>
+                {(adminCount < 2 || editingItem?.role === "admin") && <option value="admin">{t("Super Administrator")}</option>}
+              </select></label>}
+          {!editingOwnAccount && <label>{t("Account status")}<select name="active" defaultValue={String(editingItem?.active ?? true)}>
+            <option value="true">{t("Active")}</option>
+            <option value="false">{t("Inactive")}</option>
+          </select></label>}
+          {!editingOwnAccount && <label>{t(editingItem?.accountType === "customer" ? "New six-digit PIN (optional)" : "New password (optional)")}<input
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            inputMode={editingItem?.accountType === "customer" ? "numeric" : undefined}
+            pattern={editingItem?.accountType === "customer" ? "[0-9]{6}" : undefined}
+            minLength={editingItem?.accountType === "customer" ? 6 : 12}
+            maxLength={editingItem?.accountType === "customer" ? 6 : 128}
+          /></label>}
+          {!editingOwnAccount && <small className="password-help">{t(editingItem?.accountType === "customer" ? "Leave the PIN blank to keep it unchanged." : "Leave the password blank to keep it unchanged.")}</small>}
+        </> : null}
+        {modal === "New Repair Ticket" && repairsError && <p className="form-error" role="alert">{t(repairsError)}</p>}
+        {modalError && <p className="form-error" role="alert">{t(modalError)}</p>}
+        {institutionError && <p className="form-error" role="alert">{t(institutionError)}</p>}
+        <div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setModal("")}>{t("Cancel")}</button><button type="submit" className="primary-action">{t("Save")}</button></div>
+      </form>
+    </div>}
+    {selectedRepair && (() => {
+      const repair = repairs.find(row => row.ticket === selectedRepair);
+      if (!repair) return null;
+      return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedRepair(""); }}>
+        <section className="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="repair-detail-title">
+          <div className="modal-heading"><h2 id="repair-detail-title">{repair.ticket}</h2><button type="button" aria-label={t("Close")} onClick={() => setSelectedRepair("")}>×</button></div>
+          <dl className="repair-details">
+            {[["Student", repair.student], ["Faculty", repair.faculty], ["Computer", repair.computer], ["Items brought", repair.accessories?.length ? repair.accessories.map(item => `${item.type} · ${item.color}`).join(", ") : "None"], ["Category", t(repair.category)], ["Issue", repair.issue], ["Description", repair.description], ["Assigned technician", repair.technician], ["Received", new Date(repair.receivedAt).toLocaleString(locale)], ["Customer pickup", repair.returnedAt ? new Date(repair.returnedAt).toLocaleString(locale) : "Not recorded"], ["Last updated", new Date(repair.updatedAt).toLocaleString(locale)]].map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}
+          </dl>
+          <div className="history-heading"><h3>{t("Status history")}</h3><span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span></div>
+          <ol className="status-history">{repair.statusHistory.map((entry, index) => <li key={`${entry.changedAt}-${index}`}><strong>{t(entry.status)}</strong><time>{new Date(entry.changedAt).toLocaleString(locale)}</time><small>{translateRepairHistoryNote(language, entry.note)}</small></li>)}</ol>
+        </section>
+      </div>;
+    })()}
+  </div>;
+}
+
+createRoot(document.getElementById("root")).render(<App />);
