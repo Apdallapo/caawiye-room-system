@@ -73,7 +73,7 @@ Configure these Vercel environment variables for each deployment environment:
 
 The Vercel handler requires PostgreSQL and all three application variables above. It runs schema migrations once per warm function instance before serving requests; the migration runner’s PostgreSQL advisory lock serializes simultaneous cold starts. Each function instance uses a one-connection PostgreSQL pool, and the PostgreSQL session store has no persistent cleanup timer in the serverless runtime. Secure cookies, proxy trust, Helmet headers, role checks, and API rate limits remain enabled. Rate limits remain in-process and are not shared between separate Vercel instances.
 
-In the Vercel project settings, use the repository root as the Root Directory. Connect the GitHub repository and add the environment variables, then run `npx vercel dev` locally and `npx vercel` for a Preview deployment. Verify `/api/health`, sign-in, and a role-restricted workflow before promoting it with `npx vercel --prod`. The old `functions/api/` Cloudflare Pages proxy and `render.yaml` are not used by Vercel and require no `RENDER_API_ORIGIN`.
+In the Vercel project settings, use the repository root as the Root Directory. Connect the GitHub repository and add the environment variables, then run `npx vercel dev` locally and `npx vercel` for a Preview deployment. Verify `/api/health`, sign-in, and a role-restricted workflow before promoting it with `npx vercel --prod`. The Cloudflare Pages proxy has been removed. `render.yaml` is only for an optional Render deployment; Vercel does not use `RENDER_API_ORIGIN`.
 
 ### SQLite migration and rollback
 
