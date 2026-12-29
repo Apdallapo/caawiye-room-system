@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { onRequest } from "../functions/api/[[path]].js";
+import { onRequest } from "../api/[[path]].js";
 
 test("Pages API proxy forwards the browser request and upstream session cookie", async t => {
   const originalFetch = globalThis.fetch;
