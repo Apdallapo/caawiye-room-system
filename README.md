@@ -62,7 +62,7 @@ Run the workflow tests with:
 
 ## Vercel deployment
 
-Deploy the repository root as a Vercel project. `npm run build` creates the Vite frontend in `dist/`; `vercel.json` serves that output, applies frontend security headers, rewrites non-API frontend routes to `index.html`, and includes the PostgreSQL schema migration in the serverless function bundle. The catch-all function in `api/[...path].js` passes `/api/*` requests to the existing Express app. It does not call `app.listen()` or duplicate API logic. The Vite development proxy remains pointed at the local API.
+Deploy the repository root as a Vercel project. `npm run build` creates the Vite frontend in `dist/`; `vercel.json` serves that output, applies frontend security headers, rewrites `/api/*` requests to the shared `api/index.js` function before the SPA fallback, and includes the PostgreSQL schema migration in the function bundle. The entry point restores the captured API path before passing the request to the existing Express app. It does not call `app.listen()` or duplicate API logic. The Vite development proxy remains pointed at the local API.
 
 Configure these Vercel environment variables for each deployment environment:
 
