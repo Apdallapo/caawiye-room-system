@@ -30,6 +30,10 @@ export function listTechnicians() {
   return apiRequest("/api/technicians");
 }
 
+export function listRepairAssignees() {
+  return apiRequest("/api/repair-assignees");
+}
+
 export function createUser(input) {
   return apiRequest("/api/users", {
     method: "POST",

@@ -32,8 +32,8 @@ export function listStudents(search = "") {
   return apiRequest(`/api/students${search ? `?q=${encodeURIComponent(search)}` : ""}`);
 }
 
-export function listRepairStudents() {
-  return apiRequest("/api/repair-students");
+export function listRepairStudents(search = "") {
+  return apiRequest(`/api/repair-students${search ? `?q=${encodeURIComponent(search)}` : ""}`);
 }
 
 export function createStudent(input) {

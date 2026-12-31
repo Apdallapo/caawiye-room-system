@@ -36,7 +36,7 @@ function validateAccessories(value) {
     }
     return {
       type: validateText(accessory.type, `Accessory ${index + 1} type`, 80),
-      color: validateText(accessory.color, `Accessory ${index + 1} color`, 60)
+      color: accessory.color === "" ? "" : validateText(accessory.color, `Accessory ${index + 1} color`, 60)
     };
   });
 }
@@ -268,9 +268,9 @@ export function createRepairRepository(database, fixtures = []) {
       if (technicianUserId !== null) {
         const assignedUser = database.prepare(`
           SELECT name FROM users
-          WHERE id = ? AND role = 'technician' AND active = 1
+          WHERE id = ? AND role IN ('admin', 'technician') AND active = 1
         `).get(technicianUserId);
-        if (!assignedUser) throw inputError("Choose an active technician account.");
+        if (!assignedUser) throw inputError("Choose an active administrator or technician account.");
         technician = assignedUser.name;
       }
       const year = now.getUTCFullYear();

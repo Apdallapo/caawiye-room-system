@@ -67,7 +67,9 @@ test("tickets and status history persist after reopening the SQLite database", t
     ...newRepair,
     accessories: [
       { type: "Laptop bag", color: "Black" },
-      { type: "Charger", color: "White" }
+      { type: "Charger", color: "White" },
+      { type: "Mouse", color: "" },
+      { type: "Other: USB-C hub", color: "" }
     ]
   }, new Date("2026-12-28T10:00:00.000Z"));
   repository.changeStatus(created.ticket, "In Progress", "Assigned.", new Date("2026-12-28T11:00:00.000Z"));
@@ -82,7 +84,9 @@ test("tickets and status history persist after reopening the SQLite database", t
   assert.equal(restored.statusHistory[1].note, "Assigned.");
   assert.deepEqual(restored.accessories, [
     { type: "Laptop bag", color: "Black" },
-    { type: "Charger", color: "White" }
+    { type: "Charger", color: "White" },
+    { type: "Mouse", color: "" },
+    { type: "Other: USB-C hub", color: "" }
   ]);
 });
 
@@ -170,8 +174,8 @@ test("invalid status transitions and invalid repair input are rejected", t => {
   assert.throws(() => repository.create({ ...newRepair, category: "Other" }), /Category is not supported/);
   assert.throws(() => repository.create({
     ...newRepair,
-    accessories: [{ type: "Charger", color: "" }]
-  }), /Accessory 1 color is required/);
+    accessories: [{ type: "Charger" }]
+  }), /Accessory 1 color must be text/);
 });
 
 test("customer pickup is separate from outcome and only allowed after repair is done", t => {

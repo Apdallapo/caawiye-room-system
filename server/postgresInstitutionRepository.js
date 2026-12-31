@@ -268,7 +268,22 @@ export function createPostgresInstitutionRepository(database) {
     return rows;
   }
 
-  async function listRepairStudents() {
+  async function listRepairStudents(search = "") {
+    const query = typeof search === "string" ? search.trim() : "";
+    if (query) {
+      const term = `%${query}%`;
+      const { rows } = await database.query(`
+        SELECT s.id, s.full_name AS "fullName", s.student_id AS "studentId",
+          s.phone, f.name AS faculty, d.name AS department
+        FROM students s
+        JOIN faculties f ON f.id = s.faculty_id
+        JOIN departments d ON d.id = s.department_id
+        WHERE s.full_name ILIKE $1 OR s.student_id ILIKE $2 OR s.phone ILIKE $3
+        ORDER BY s.full_name, s.id
+        LIMIT 20
+      `, [term, term, term]);
+      return rows;
+    }
     const { rows } = await database.query(`
       SELECT s.id, s.full_name AS "fullName", f.name AS faculty, d.name AS department
       FROM students s

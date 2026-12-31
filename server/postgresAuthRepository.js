@@ -36,9 +36,17 @@ function validatePassword(password) {
   return password;
 }
 
+function validateCustomerUsername(username) {
+  if (typeof username !== "string" || username.trim().length < 3 || username.trim().length > 254
+    || /\s/.test(username.trim())) {
+    throw inputError("Username must be between 3 and 254 characters and contain no spaces.");
+  }
+  return username.trim().toLowerCase();
+}
+
 function validateCustomerPin(pin) {
-  if (typeof pin !== "string" || !/^\d{6}$/.test(pin)) {
-    throw inputError("Customer PIN must be exactly six numeric digits.");
+  if (typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
+    throw inputError("Customer PIN must be exactly four numeric digits.");
   }
   return pin;
 }
@@ -89,10 +97,23 @@ function publicCustomer(customer) {
     id: customer.id,
     name: customer.name,
     email: customer.email,
+    username: customer.username ?? customer.email,
+    studentRecordId: customer.student_record_id ?? customer.studentRecordId ?? null,
+    studentName: customer.student_name ?? customer.studentName ?? "",
     role: "customer",
     active: Boolean(customer.active),
     createdAt: customer.created_at
   };
+}
+
+function duplicateAccountError(error) {
+  if (error.code === "23505") {
+    if (error.constraint === "customer_accounts_student_record_unique_idx") {
+      throw inputError("This student already has a customer account assigned.", 409);
+    }
+    throw inputError("An account with this username already exists.", 409);
+  }
+  throw error;
 }
 
 function duplicateEmailError(error) {
@@ -127,23 +148,35 @@ export function createPostgresAuthRepository(database) {
 
   async function listAccounts() {
     const { rows } = await database.query(`
-      SELECT id, name, email, role, active, created_at, 'staff' AS account_type
+      SELECT id, name, email, role, active, created_at,
+        NULL::integer AS student_record_id, NULL::text AS username,
+        NULL::text AS student_name, 'staff' AS account_type
       FROM users
       UNION ALL
-      SELECT id, name, email, 'customer' AS role, active, created_at, 'customer' AS account_type
-      FROM customer_accounts
+      SELECT ca.id, ca.name, ca.email, 'customer' AS role, ca.active, ca.created_at,
+        ca.student_record_id, ca.username, s.full_name AS student_name, 'customer' AS account_type
+      FROM customer_accounts ca
+      LEFT JOIN students s ON s.id = ca.student_record_id
       ORDER BY name, id, account_type
     `);
-    return rows.map(row => ({
-      ...publicUser(row),
-      accountType: row.account_type
-    }));
+    return rows.map(row => row.account_type === "customer"
+      ? { ...publicCustomer(row), accountType: "customer" }
+      : { ...publicUser(row), accountType: "staff" });
   }
 
   async function listTechnicians() {
     const { rows } = await database.query(`
       SELECT id, name FROM users
       WHERE role = 'technician' AND active = TRUE
+      ORDER BY name, id
+    `);
+    return rows;
+  }
+
+  async function listRepairAssignees() {
+    const { rows } = await database.query(`
+      SELECT id, name, role FROM users
+      WHERE role IN ('admin', 'technician') AND active = TRUE
       ORDER BY name, id
     `);
     return rows;
@@ -157,10 +190,10 @@ export function createPostgresAuthRepository(database) {
     return rows[0];
   }
 
-  async function findCustomerByEmail(email) {
+  async function findCustomerByUsername(username) {
     const { rows } = await database.query(
-      "SELECT * FROM customer_accounts WHERE LOWER(email) = LOWER($1)",
-      [email]
+      "SELECT * FROM customer_accounts WHERE LOWER(username) = LOWER($1)",
+      [username]
     );
     return rows[0];
   }
@@ -184,7 +217,7 @@ export function createPostgresAuthRepository(database) {
           const { rows } = await database.query("SELECT COUNT(*)::integer AS count FROM users WHERE role = 'admin'");
           if (rows[0].count >= 2) throw inputError("Only two Super Administrator accounts are allowed.", 409);
         }
-        if (await findCustomerByEmail(email)) {
+        if (await findCustomerByUsername(email)) {
           throw inputError("An account with this email already exists.", 409);
         }
         const { rows } = await database.query(`
@@ -210,7 +243,7 @@ export function createPostgresAuthRepository(database) {
       return await database.transaction(async () => {
         await lockAccountChanges();
         if (!(await setupRequired())) throw inputError("Initial administrator setup is already complete.", 409);
-        if (await findCustomerByEmail(email)) {
+        if (await findCustomerByUsername(email)) {
           throw inputError("An account with this email already exists.", 409);
         }
         const { rows } = await database.query(`
@@ -236,8 +269,11 @@ export function createPostgresAuthRepository(database) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw inputError("Account details must be a JSON object.");
     }
-    const name = validateName(input.name);
-    const email = normalizeEmail(input.email);
+    const username = validateCustomerUsername(input.username);
+    const name = username;
+    const studentRecordId = input.studentRecordId == null || input.studentRecordId === ""
+      ? null
+      : validateAccountId(input.studentRecordId);
     const passwordHash = await hashPassword(validateCustomerPin(input.password));
     try {
       return await database.transaction(async () => {
@@ -245,16 +281,22 @@ export function createPostgresAuthRepository(database) {
         if (await setupRequired()) {
           throw inputError("Customer sign-up is unavailable until system setup is complete.", 409);
         }
-        if (await findStaffByEmail(email)) throw inputError("An account with this email already exists.", 409);
+        if (await findStaffByEmail(username) || await findCustomerByUsername(username)) {
+          throw inputError("An account with this username already exists.", 409);
+        }
+        if (studentRecordId !== null) {
+          const { rows: studentRows } = await database.query("SELECT 1 FROM students WHERE id = $1", [studentRecordId]);
+          if (!studentRows[0]) throw inputError("Choose an existing student.");
+        }
         const { rows } = await database.query(`
-          INSERT INTO customer_accounts (name, email, password_hash, created_at)
-          VALUES ($1, $2, $3, $4)
+          INSERT INTO customer_accounts (name, email, username, password_hash, created_at, student_record_id)
+          VALUES ($1, $2, $3, $4, $5, $6)
           RETURNING *
-        `, [name, email, passwordHash, new Date().toISOString()]);
+        `, [name, username, username, passwordHash, new Date().toISOString(), studentRecordId]);
         return publicCustomer(rows[0]);
       });
     } catch (error) {
-      duplicateEmailError(error);
+      duplicateAccountError(error);
     }
   }
 
@@ -284,7 +326,7 @@ export function createPostgresAuthRepository(database) {
         )) {
           throw inputError("You cannot change your own role, active status, or password here.", 409);
         }
-        if (await findCustomerByEmail(email)) throw inputError("An account with this email already exists.", 409);
+        if (await findCustomerByUsername(email)) throw inputError("An account with this email already exists.", 409);
 
         const { rows: totalRows } = await database.query(
           "SELECT COUNT(*)::integer AS count FROM users WHERE role = 'admin'"
@@ -321,8 +363,15 @@ export function createPostgresAuthRepository(database) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw inputError("Account details must be a JSON object.");
     }
-    const name = validateName(input.name);
-    const email = normalizeEmail(input.email);
+    const username = validateCustomerUsername(input.username);
+    const requestedName = typeof input.name === "string" && input.name.trim()
+      ? validateName(input.name)
+      : null;
+    const requestedStudentRecordId = input.studentRecordId === undefined
+      ? undefined
+      : input.studentRecordId == null || input.studentRecordId === ""
+        ? null
+        : validateAccountId(input.studentRecordId);
     if (typeof input.active !== "boolean") throw inputError("Account active must be true or false.");
     const passwordHash = input.password === undefined || input.password === null || input.password === ""
       ? null
@@ -332,30 +381,45 @@ export function createPostgresAuthRepository(database) {
       return await database.transaction(async () => {
         await lockAccountChanges();
         const { rows: currentRows } = await database.query(
-          "SELECT id FROM customer_accounts WHERE id = $1 FOR UPDATE",
+          "SELECT id, name, student_record_id FROM customer_accounts WHERE id = $1 FOR UPDATE",
           [id]
         );
         if (!currentRows[0]) throw inputError("Customer account was not found.", 404);
-        if (await findStaffByEmail(email)) throw inputError("An account with this email already exists.", 409);
+        const name = requestedName || currentRows[0].name;
+        const studentRecordId = requestedStudentRecordId === undefined
+          ? currentRows[0].student_record_id ?? null
+          : requestedStudentRecordId;
+        if (await findStaffByEmail(username)) throw inputError("An account with this username already exists.", 409);
         const { rows: duplicateRows } = await database.query(`
           SELECT 1 FROM customer_accounts
-          WHERE LOWER(email) = LOWER($1) AND id <> $2
-        `, [email, id]);
-        if (duplicateRows.length) throw inputError("An account with this email already exists.", 409);
+          WHERE LOWER(username) = LOWER($1) AND id <> $2
+        `, [username, id]);
+        if (duplicateRows.length) throw inputError("An account with this username already exists.", 409);
+        if (studentRecordId !== null) {
+          const { rows: studentRows } = await database.query("SELECT 1 FROM students WHERE id = $1", [studentRecordId]);
+          if (!studentRows[0]) throw inputError("Choose an existing student.");
+          const { rows: assignedRows } = await database.query(`
+            SELECT 1 FROM customer_accounts
+            WHERE student_record_id = $1 AND id <> $2
+          `, [studentRecordId, id]);
+          if (assignedRows.length) throw inputError("This student already has a customer account assigned.", 409);
+        }
 
         const values = passwordHash
-          ? [name, email, input.active, id, passwordHash]
-          : [name, email, input.active, id];
-        const passwordClause = passwordHash ? ", password_hash = $5" : "";
+          ? [name, username, username, input.active, id, passwordHash, studentRecordId]
+          : [name, username, username, input.active, id, studentRecordId];
+        const passwordClause = passwordHash ? ", password_hash = $6" : "";
+        const studentClause = passwordHash ? "$7" : "$6";
         const { rows } = await database.query(`
-          UPDATE customer_accounts SET name = $1, email = $2, active = $3${passwordClause}
-          WHERE id = $4
+          UPDATE customer_accounts SET name = $1, email = $2, username = $3, active = $4${passwordClause},
+            student_record_id = ${studentClause}
+          WHERE id = $5
           RETURNING *
         `, values);
         return publicCustomer(rows[0]);
       });
     } catch (error) {
-      duplicateEmailError(error);
+      duplicateAccountError(error);
     }
   }
 
@@ -396,8 +460,8 @@ export function createPostgresAuthRepository(database) {
   }
 
   async function authenticateCustomer(emailInput, passwordInput) {
-    const email = typeof emailInput === "string" ? emailInput.trim().toLowerCase() : "";
-    const customer = email ? await findCustomerByEmail(email) : null;
+    const username = typeof emailInput === "string" ? emailInput.trim().toLowerCase() : "";
+    const customer = username ? await findCustomerByUsername(username) : null;
     const hash = customer?.password_hash || (dummyPasswordHash ||= await hashPassword("invalid-login-timing-placeholder"));
     const valid = await verifyPassword(typeof passwordInput === "string" ? passwordInput : "", hash);
     if (!customer || !customer.active || !valid) return null;
@@ -405,7 +469,7 @@ export function createPostgresAuthRepository(database) {
   }
 
   return {
-    setupRequired, getById, getCustomerById, list, listAccounts, listTechnicians,
+    setupRequired, getById, getCustomerById, list, listAccounts, listTechnicians, listRepairAssignees,
     createFirstAdmin, createUser, createCustomerAccount, updateUser, updateCustomerAccount,
     deleteUser, deleteCustomerAccount, authenticate, authenticateCustomer
   };

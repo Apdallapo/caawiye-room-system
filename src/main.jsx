@@ -8,7 +8,7 @@ import {
 import {
   createCustomerAccount as createCustomerAccountApi, createUser as createUserApi,
   deleteCustomerAccount as deleteCustomerAccountApi, deleteUser as deleteUserApi,
-  getSession, listTechnicians, listUsers, login, logout, setupAdmin,
+  getSession, listRepairAssignees, listUsers, login, logout, setupAdmin,
   updateCustomerAccount as updateCustomerAccountApi, updateUser as updateUserApi
 } from "./authApi.js";
 import { getCustomerComputer, signUpCustomer } from "./customerApi.js";
@@ -69,10 +69,20 @@ function AuthScreen({ language, onLanguageChange, setupRequired, loading, busy, 
     {loading ? <div className="auth-loading" role="status">{t("Loading…")}</div> : setupRequired === null
       ? <button className="primary" onClick={onRetry}>{t("Retry connection")}</button>
       : <form className="auth-form" onSubmit={onSubmit}>
-        {(isSetup || isSignup) && <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>}
-        <label>{t("Email")}<input name="email" type="email" autoComplete="username" required maxLength="254" /></label>
-        <label>{t(isSignup ? "Six-digit PIN" : "Password")}<input name="password" type="password" inputMode={isSignup ? "numeric" : undefined} pattern={isSignup ? "[0-9]{6}" : undefined} placeholder={isSignup ? t("Enter 6 digits") : undefined} autoComplete={isSetup || isSignup ? "new-password" : "current-password"} required minLength={isSignup ? 6 : isSetup ? 12 : undefined} maxLength={isSignup ? 6 : 128} /></label>
-        {(isSetup || isSignup) && <small className="password-help">{t(isSignup ? "Use exactly six digits for your customer PIN." : "Use at least 12 characters. Passwords are stored as salted hashes.")}</small>}
+        {isSetup && <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>}
+        <label>{t(isSignup ? "Username" : isSetup ? "Email" : "Email or username")}<input type={isSetup ? "email" : "text"} name={isSignup ? "username" : "email"} autoComplete="username" required maxLength="254" /></label>
+        <label>{t(isSignup ? "Four-digit customer PIN" : "Password")}<input
+          name="password"
+          type="password"
+          autoComplete={isSetup || isSignup ? "new-password" : "current-password"}
+          inputMode={isSignup ? "numeric" : undefined}
+          pattern={isSignup ? "[0-9]{4}" : undefined}
+          placeholder={isSignup ? "0000" : undefined}
+          required
+          minLength={isSignup ? 4 : isSetup ? 12 : undefined}
+          maxLength={isSignup ? 4 : 128}
+        /></label>
+        {(isSetup || isSignup) && <small className="password-help">{t(isSignup ? "Enter exactly four digits." : "Use at least 12 characters. Passwords are stored as salted hashes.")}</small>}
         <button className="primary" type="submit" disabled={busy}>{t(busy ? "Please wait…" : isSetup ? "Create administrator" : isSignup ? "Create customer account" : "Sign in")}</button>
       </form>}
     {!loading && !isSetup && setupRequired !== null && <button className="text-link" type="button" onClick={() => onSignupChange(!signup)}>{t(isSignup ? "Already have an account? Sign in" : "Customer? Create an account")}</button>}
@@ -121,6 +131,10 @@ const navigation = [
 ];
 
 const statusClass = status => status.toLowerCase().replaceAll(" ", "-");
+const computerTypeOptions = ["Laptop", "Desktop"];
+const computerBrandOptions = ["Dell", "HP", "Lenovo", "ASUS", "Acer", "Apple"];
+const computerColorOptions = ["Silver", "Black", "White", "Gray", "Blue"];
+const repairAccessoryOptions = ["Charger", "Laptop Bag", "Mouse", "Keyboard", "Headphones", "USB Drive", "Other"];
 
 function App() {
   const [page, setPage] = useState("Dashboard");
@@ -129,6 +143,7 @@ function App() {
   const [modal, setModal] = useState("");
   const [newRepairRegistration, setNewRepairRegistration] = useState(false);
   const [repairAccessories, setRepairAccessories] = useState([]);
+  const [otherAccessoryDetails, setOtherAccessoryDetails] = useState("");
   const [repairs, setRepairs] = useState([]);
   const [dashboardSummary, setDashboardSummary] = useState(null);
   const [dashboardError, setDashboardError] = useState("");
@@ -141,6 +156,10 @@ function App() {
   const [faculties, setFaculties] = useState([]);
   const [students, setStudents] = useState([]);
   const [repairStudents, setRepairStudents] = useState([]);
+  const [repairStudentSearch, setRepairStudentSearch] = useState("");
+  const [repairStudentSearchLoading, setRepairStudentSearchLoading] = useState(false);
+  const [repairStudentSearchError, setRepairStudentSearchError] = useState("");
+  const [repairStudentSearchRetry, setRepairStudentSearchRetry] = useState(0);
   const [computers, setComputers] = useState([]);
   const [institutionLoading, setInstitutionLoading] = useState(false);
   const [institutionError, setInstitutionError] = useState("");
@@ -152,7 +171,14 @@ function App() {
   const [selectedFacultyId, setSelectedFacultyId] = useState("");
   const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
   const [selectedStudentId, setSelectedStudentId] = useState("");
+  const [selectedComputerType, setSelectedComputerType] = useState("");
+  const [selectedComputerBrand, setSelectedComputerBrand] = useState("");
+  const [customComputerBrand, setCustomComputerBrand] = useState("");
+  const [selectedComputerColor, setSelectedComputerColor] = useState("");
+  const [customComputerColor, setCustomComputerColor] = useState("");
   const [selectedRepairStudentId, setSelectedRepairStudentId] = useState("");
+  const [selectedRepairStudent, setSelectedRepairStudent] = useState(null);
+  const [selectedRepairComputerId, setSelectedRepairComputerId] = useState("");
   const [newAccountRole, setNewAccountRole] = useState("technician");
   const [authState, setAuthState] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -228,7 +254,7 @@ function App() {
 
   const loadTechnicians = useCallback(async () => {
     try {
-      setTechnicians(await listTechnicians());
+      setTechnicians(await listRepairAssignees());
     } catch (error) {
       setInstitutionError(error.message);
     }
@@ -270,33 +296,49 @@ function App() {
     }
   }, []);
 
-  const loadRepairStudents = useCallback(async () => {
-    setInstitutionLoading(true);
-    setInstitutionError("");
-    try {
-      setRepairStudents(await listRepairStudents());
-    } catch (error) {
-      setInstitutionError(error.message);
-    } finally {
-      setInstitutionLoading(false);
+  useEffect(() => {
+    if (modal !== "New Repair Ticket" || newRepairRegistration) return undefined;
+    const query = repairStudentSearch.trim();
+    if (!query) {
+      setRepairStudents([]);
+      setRepairStudentSearchLoading(false);
+      setRepairStudentSearchError("");
+      return undefined;
     }
-  }, []);
+
+    let active = true;
+    setRepairStudents([]);
+    setRepairStudentSearchLoading(true);
+    setRepairStudentSearchError("");
+    const timeoutId = setTimeout(async () => {
+      try {
+        const results = await listRepairStudents(query);
+        if (active) setRepairStudents(results);
+      } catch (error) {
+        if (active) setRepairStudentSearchError(error.message);
+      } finally {
+        if (active) setRepairStudentSearchLoading(false);
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(timeoutId);
+    };
+  }, [modal, newRepairRegistration, repairStudentSearch, repairStudentSearchRetry]);
 
   const handleAuthSubmit = async event => {
     event.preventDefault();
     setAuthBusy(true);
     setAuthError("");
     const form = new FormData(event.currentTarget);
-    const input = {
-      email: form.get("email"),
-      password: form.get("password")
-    };
+    const password = form.get("password");
     try {
       const result = authState.setupRequired
-        ? await setupAdmin({ ...input, name: form.get("name") })
+        ? await setupAdmin({ email: form.get("email"), password, name: form.get("name") })
         : signupMode
-          ? await signUpCustomer({ ...input, name: form.get("name") })
-          : await login(input);
+          ? await signUpCustomer({ username: form.get("username"), password })
+          : await login({ email: form.get("email"), password });
       setAuthState({ authenticated: true, setupRequired: false, user: result.user });
       setSignupMode(false);
       if (result.user.role !== "customer") {
@@ -357,7 +399,17 @@ function App() {
     setSelectedFacultyId(String(action === "Add Department" ? item?.id || "" : item?.facultyId || ""));
     setSelectedDepartmentId(String(item?.departmentId || ""));
     setSelectedStudentId(String(item?.studentId || ""));
+    setSelectedComputerType(item?.computerType || "");
+    setSelectedComputerBrand(computerBrandOptions.includes(item?.brand) ? item.brand : item?.brand ? "Other" : "");
+    setCustomComputerBrand(item?.brand && !computerBrandOptions.includes(item.brand) ? item.brand : "");
+    setSelectedComputerColor(computerColorOptions.includes(item?.color) ? item.color : item?.color ? "Other" : "");
+    setCustomComputerColor(item?.color && !computerColorOptions.includes(item.color) ? item.color : "");
     setSelectedRepairStudentId("");
+    setSelectedRepairStudent(null);
+    setSelectedRepairComputerId("");
+    setRepairStudentSearch("");
+    setRepairStudents([]);
+    setRepairStudentSearchError("");
     setNotice(null);
     setRepairsError("");
     setModalError("");
@@ -365,19 +417,15 @@ function App() {
     if (action === "New Repair Ticket") {
       setNewRepairRegistration(false);
       setRepairAccessories([]);
+      setOtherAccessoryDetails("");
       void loadComputers();
-      void loadRepairStudents();
       void loadTechnicians();
       void loadFaculties();
     }
+    if (action === "Create User" || action === "Edit User") void loadStudents();
     if (action === "Register Student" || action === "Edit Student") void loadFaculties();
     if (action === "Add Computer") void loadFaculties();
     if (action === "Edit Computer") void loadStudents();
-  };
-  const updateRepairAccessory = (index, field, value) => {
-    setRepairAccessories(items => items.map((item, itemIndex) => itemIndex === index
-      ? { ...item, [field]: value }
-      : item));
   };
   const updateRepairStatus = async (ticket, nextStatus) => {
     setRepairsError("");
@@ -496,9 +544,20 @@ function App() {
     const form = new FormData(event.currentTarget);
     let completionNotice = { text: "{item} saved successfully.", values: { item: modal }, translatedValues: ["item"] };
     if (modal === "New Repair Ticket") {
+      if (!newRepairRegistration && !selectedRepairStudentId) {
+        setModalError("Select a registered student from the search results.");
+        return;
+      }
+      if (repairAccessories.includes("Other") && !otherAccessoryDetails.trim()) {
+        setModalError("Enter details for the other accessory.");
+        return;
+      }
       setRepairsError("");
       try {
-        const accessories = repairAccessories.map(({ type, color }) => ({ type, color }));
+        const accessories = repairAccessories.map(type => ({
+          type: type === "Other" ? `Other: ${otherAccessoryDetails.trim()}` : type,
+          color: ""
+        }));
         let repair;
         if (newRepairRegistration) {
           const facultyId = form.get("facultyId");
@@ -569,18 +628,26 @@ function App() {
     } else if (modal === "Create User") {
       setModalError("");
       try {
-        const input = {
-          name: form.get("name"),
-          email: form.get("email"),
-          password: form.get("password")
-        };
         const role = form.get("role");
+        const input = role === "customer"
+          ? {
+            name: form.get("name"),
+            username: form.get("username"),
+            studentRecordId: form.get("studentRecordId") || null,
+            password: form.get("password")
+          }
+          : {
+            name: form.get("name"),
+            email: form.get("email"),
+            password: form.get("password")
+          };
         const created = role === "customer"
           ? await createCustomerAccountApi(input)
           : await createUserApi({ ...input, role });
         const account = { ...created, accountType: role === "customer" ? "customer" : "staff" };
         setUsers(rows => [...rows, account].sort((a, b) => a.name.localeCompare(b.name)));
         void loadTechnicians();
+        if (role === "customer") void loadUsers();
       } catch (error) {
         setModalError(error.message);
         return;
@@ -589,7 +656,13 @@ function App() {
       setModalError("");
       try {
         const editingSelf = editingItem.accountType === "staff" && editingItem.id === authState?.user?.id;
-        const input = {
+        const input = editingItem.accountType === "customer" ? {
+          name: form.get("name"),
+          username: form.get("username"),
+          studentRecordId: form.get("studentRecordId") || null,
+          active: form.get("active") === "true",
+          password: form.get("password") || undefined
+        } : {
           name: form.get("name"),
           email: form.get("email"),
           active: editingSelf ? editingItem.active : form.get("active") === "true",
@@ -605,6 +678,7 @@ function App() {
         setUsers(rows => rows.map(row => row.id === account.id && row.accountType === account.accountType ? account : row));
         if (editingSelf) setAuthState(state => ({ ...state, user: { ...state.user, ...updated } }));
         if (editingItem.accountType === "staff") void loadTechnicians();
+        else void loadUsers();
       } catch (error) {
         setModalError(error.message);
         return;
@@ -730,7 +804,7 @@ function App() {
     Repairs: [["ticket", "Ticket #"], ["student", "Student Name"], ["computer", "Device"], ["issue", "Issue"], ["category", "Category"], ["technician", "Technician"], ["receivedAt", "Received"], ["status", "Status"]],
     Students: [["studentId", "Student ID"], ["fullName", "Full Name"], ["faculty", "Faculty"], ["department", "Department"], ["phone", "Phone"], ["semester", "Semester"]],
     Computers: [["id", "Computer #"], ["computerType", "Type"], ["brand", "Brand"], ["color", "Color"], ["studentName", "Student"]],
-    Users: [["name", "Name"], ["email", "Email"], ["role", "Role"], ["active", "Active"]]
+    Users: [["name", "Name"], ["email", "Email / username"], ["role", "Role"], ["studentName", "Assigned student"], ["active", "Active"]]
   };
   const rowsForPage = page === "Repairs" ? repairs : page === "Students" ? students : page === "Computers" ? computers : page === "Users" ? users : [];
   const headings = columns[page];
@@ -744,6 +818,11 @@ function App() {
     || (page === "Users" && canManageUsers);
   const adminCount = users.filter(account => account.role === "admin").length;
   const editingOwnAccount = editingItem?.accountType === "staff" && editingItem.id === user?.id;
+  const assignedStudentIds = new Set(users
+    .filter(account => account.accountType === "customer" && account.id !== editingItem?.id && account.studentRecordId)
+    .map(account => Number(account.studentRecordId)));
+  const availableCustomerStudents = students.filter(student =>
+    !assignedStudentIds.has(Number(student.id)) || Number(student.id) === Number(editingItem?.studentRecordId));
   const navigationByRole = {
     admin: navigation,
     technician: navigation.filter(([key]) => ["dashboard", "repairs", "computers"].includes(key)),
@@ -762,6 +841,38 @@ function App() {
   const repairComputers = selectedRepairStudentId
     ? computers.filter(computer => computer.studentId === Number(selectedRepairStudentId))
     : [];
+  const selectedRepairComputer = repairComputers.find(computer => computer.id === Number(selectedRepairComputerId));
+  const computerInformationFields = <>
+    <label>{t("Computer type")}<select name="computerType" required value={selectedComputerType} onChange={event => {
+      setSelectedComputerType(event.target.value);
+      setSelectedComputerBrand("");
+      setCustomComputerBrand("");
+    }}>
+      <option value="">{t("Select computer type")}</option>
+      {computerTypeOptions.map(type => <option key={type} value={type}>{t(type)}</option>)}
+      {selectedComputerType && !computerTypeOptions.includes(selectedComputerType) && <option value={selectedComputerType}>{selectedComputerType}</option>}
+    </select></label>
+    <label>{t("Brand")}<select required disabled={!selectedComputerType} value={selectedComputerBrand} onChange={event => {
+      setSelectedComputerBrand(event.target.value);
+      setCustomComputerBrand("");
+    }}>
+      <option value="">{t("Select a brand")}</option>
+      {computerBrandOptions.map(brand => <option key={brand} value={brand}>{brand}</option>)}
+      <option value="Other">{t("Other")}</option>
+    </select></label>
+    {selectedComputerBrand === "Other" && <label>{t("Brand name")}<input required maxLength="100" value={customComputerBrand} onChange={event => setCustomComputerBrand(event.target.value)} /></label>}
+    <input type="hidden" name="brand" value={selectedComputerBrand === "Other" ? customComputerBrand : selectedComputerBrand} />
+    <label>{t("Color")}<select required value={selectedComputerColor} onChange={event => {
+      setSelectedComputerColor(event.target.value);
+      setCustomComputerColor("");
+    }}>
+      <option value="">{t("Select a color")}</option>
+      {computerColorOptions.map(color => <option key={color} value={color}>{t(color)}</option>)}
+      <option value="Other">{t("Other")}</option>
+    </select></label>
+    {selectedComputerColor === "Other" && <label>{t("Color name")}<input required maxLength="60" value={customComputerColor} onChange={event => setCustomComputerColor(event.target.value)} /></label>}
+    <input type="hidden" name="color" value={selectedComputerColor === "Other" ? customComputerColor : selectedComputerColor} />
+  </>;
   const recentRepairs = dashboardSummary?.recentRepairs || repairs.slice(0, 7);
   const recentComputers = dashboardSummary?.recentComputers || [];
   const goToPage = target => {
@@ -789,7 +900,7 @@ function App() {
   const retryInstitutionData = () => {
     if (modal === "New Repair Ticket") {
       void loadComputers();
-      void loadRepairStudents();
+      setRepairStudentSearchRetry(value => value + 1);
       void loadTechnicians();
       void loadFaculties();
     } else if (page === "Faculties & Departments") void loadFaculties();
@@ -982,6 +1093,7 @@ function App() {
                 : key === "id" && page === "Computers" ? `COMP-${String(row.id).padStart(4, "0")}`
                 : key === "active" ? t(row[key] ? "Yes" : "No")
                 : key === "role" ? t(row[key] === "admin" ? "Super Administrator" : row[key])
+                : key === "studentName" && page === "Users" ? row[key] || "—"
                 : row[key]}</td>)}{(page === "Students" && canManageInstitutions || page === "Computers" && canWorkRepairs) && <td>
                 {page === "Students" && <button className="small-action" onClick={() => openAction("Edit Student", row)}>{t("Edit")}</button>}
                   {page === "Students" && <button className="small-action danger-action" onClick={() => deleteStudentRecord(row)}>{t("Delete")}</button>}
@@ -1003,7 +1115,13 @@ function App() {
       <form className="modal" onSubmit={submitAction}>
         <div className="modal-heading"><h2>{t(modal)}</h2><button type="button" aria-label={t("Close")} onClick={() => setModal("")}>×</button></div>
         {modal === "New Repair Ticket" ? <>
-          <label>{t("Intake type")}<select value={newRepairRegistration ? "new" : "existing"} onChange={event => setNewRepairRegistration(event.target.value === "new")}><option value="existing">{t("Use registered student and computer")}</option><option value="new">{t("Register student and computer with repair")}</option></select></label>
+          <label>{t("Intake type")}<select value={newRepairRegistration ? "new" : "existing"} onChange={event => {
+            setNewRepairRegistration(event.target.value === "new");
+            setSelectedRepairStudentId("");
+            setSelectedRepairStudent(null);
+            setSelectedRepairComputerId("");
+            setRepairStudentSearch("");
+          }}><option value="existing">{t("Use registered student and computer")}</option><option value="new">{t("Register student and computer with repair")}</option></select></label>
           {newRepairRegistration ? <>
             <h3 className="form-section-title">{t("Student information")}</h3>
             <label>{t("Student ID")}<input name="studentId" required maxLength="80" /></label>
@@ -1019,27 +1137,113 @@ function App() {
             <label>{t("Phone number")}<input name="phone" required maxLength="40" placeholder="+252 ..." /></label>
             <label>{t("Semester")}<input name="semester" required maxLength="80" placeholder={t("e.g. Semester 1")} /></label>
             <h3 className="form-section-title">{t("Computer information")}</h3>
-            <label>{t("Computer type")}<input name="computerType" required maxLength="80" placeholder={t("Laptop or desktop")} /></label>
-            <label>{t("Brand")}<input name="brand" required maxLength="100" /></label>
-            <label>{t("Color")}<input name="color" required maxLength="60" /></label>
+            {computerInformationFields}
           </> : <>
-            <label>{t("Student record")}<select name="studentRecordId" required value={selectedRepairStudentId} onChange={event => setSelectedRepairStudentId(event.target.value)}><option value="">{t("Select a registered student")}</option>{repairStudents.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.department} · {student.faculty}</option>)}</select></label>
-            <label>{t("Registered computer")}<select key={selectedRepairStudentId} name="computerRecordId" required defaultValue=""><option value="">{t("Select one of this student’s computers")}</option>{repairComputers.map(computer => <option key={computer.id} value={computer.id}>COMP-{String(computer.id).padStart(4, "0")} · {computer.computerType} · {computer.brand}</option>)}</select></label>
+            <div className="repair-student-search">
+              <label htmlFor="repair-student-search-input">{t("Student record")}</label>
+              {selectedRepairStudent ? <>
+                <div className="student-search-selection">
+                  <div>
+                    <strong>{selectedRepairStudent.fullName}</strong>
+                    <span>{t("Student ID")}: {selectedRepairStudent.studentId}</span>
+                    <span>{t("College")}: {selectedRepairStudent.faculty} · {t("Department")}: {selectedRepairStudent.department}</span>
+                    {selectedRepairStudent.phone && <span>{t("Phone number")}: {selectedRepairStudent.phone}</span>}
+                  </div>
+                  <button type="button" className="small-action" onClick={() => {
+                    setSelectedRepairStudentId("");
+                    setSelectedRepairStudent(null);
+                    setSelectedRepairComputerId("");
+                    setRepairStudentSearch("");
+                    setModalError("");
+                  }}>{t("Change student")}</button>
+                </div>
+                <input type="hidden" name="studentRecordId" value={selectedRepairStudentId} />
+              </> : <>
+                <input
+                  id="repair-student-search-input"
+                  type="search"
+                  autoComplete="off"
+                  value={repairStudentSearch}
+                  placeholder={t("Search by name, Student ID, or phone")}
+                  aria-controls="repair-student-search-results"
+                  aria-expanded={repairStudents.length > 0}
+                  onChange={event => {
+                    setRepairStudentSearch(event.target.value);
+                    setModalError("");
+                  }}
+                />
+                {repairStudentSearchLoading && <p className="student-search-status" role="status">{t("Searching students…")}</p>}
+                {repairStudentSearchError && <p className="form-error student-search-status" role="alert">
+                  {t(repairStudentSearchError)}
+                  <button type="button" className="text-link" onClick={() => setRepairStudentSearchRetry(value => value + 1)}>{t("Retry search")}</button>
+                </p>}
+                {!repairStudentSearch && <small className="password-help">{t("Type a name, Student ID, or phone number to find a registered student.")}</small>}
+                {!!repairStudentSearch && !repairStudentSearchLoading && !repairStudentSearchError && repairStudents.length === 0 && <p className="student-search-status">{t("No registered students match your search.")}</p>}
+                {repairStudents.length > 0 && <div className="student-search-results" id="repair-student-search-results" role="list">
+                  {repairStudents.map(student => <button
+                    key={student.id}
+                    type="button"
+                    className="student-search-result"
+                    role="listitem"
+                    onClick={() => {
+                      setSelectedRepairStudent(student);
+                      setSelectedRepairStudentId(String(student.id));
+                      setSelectedRepairComputerId("");
+                      setRepairStudentSearch("");
+                      setModalError("");
+                    }}
+                  >
+                    <strong>{student.fullName}</strong>
+                    <span>{t("Student ID")}: {student.studentId} · {t("Phone number")}: {student.phone}</span>
+                    <span>{t("College")}: {student.faculty} · {t("Department")}: {student.department}</span>
+                  </button>)}
+                </div>}
+              </>}
+            </div>
+            <label>{t("Registered computer")}<select
+              key={selectedRepairStudentId}
+              name="computerRecordId"
+              required
+              value={selectedRepairComputerId}
+              onChange={event => setSelectedRepairComputerId(event.target.value)}
+            ><option value="">{t("Select one of this student’s computers")}</option>{repairComputers.map(computer => <option key={computer.id} value={computer.id}>COMP-{String(computer.id).padStart(4, "0")} · {computer.computerType} · {computer.brand}</option>)}</select></label>
+            {repairComputers.length === 0 && selectedRepairStudentId && <p className="student-search-status">{t("This student has no registered computers yet. Register a computer before creating a repair ticket.")}</p>}
+            {selectedRepairComputer && <div className="student-search-selection repair-computer-summary">
+              <div>
+                <strong>{t("Computer information")}</strong>
+                <span>{t("Computer number")}: COMP-{String(selectedRepairComputerId).padStart(4, "0")}</span>
+                <span>{t("Type")}: {selectedRepairComputer.computerType}</span>
+                <span>{t("Brand")}: {selectedRepairComputer.brand}</span>
+                <span>{t("Color")}: {selectedRepairComputer.color}</span>
+              </div>
+            </div>}
           </>}
           <label>{t("Repair category")}<select name="category"><option value="Hardware">{t("Hardware")}</option><option value="Software">{t("Software")}</option><option value="Hardware &amp; Software">{t("Hardware & Software")}</option></select></label>
           <label>{t("Issue summary")}<input name="issue" required placeholder={t("Briefly describe the issue")} /></label>
           <label>{t("Issue details")}<textarea name="description" required rows="3" placeholder={t("Describe the reported problem")} /></label>
           <fieldset className="accessory-section">
             <legend>{t("Items brought with computer (optional)")}</legend>
-            <p>{t("Record each accessory’s type and color, such as a bag or charger.")}</p>
-            {repairAccessories.map((accessory, index) => <div className="accessory-row" key={index}>
-              <label>{t("Item type")}<input value={accessory.type} required maxLength="80" onChange={event => updateRepairAccessory(index, "type", event.target.value)} /></label>
-              <label>{t("Color")}<input value={accessory.color} required maxLength="60" onChange={event => updateRepairAccessory(index, "color", event.target.value)} /></label>
-              <button className="small-action" type="button" onClick={() => setRepairAccessories(items => items.filter((_, itemIndex) => itemIndex !== index))}>{t("Remove")}</button>
-            </div>)}
-            <button className="small-action" type="button" onClick={() => setRepairAccessories(items => [...items, { type: "", color: "" }])}>{t("Add item")}</button>
+            <p>{t("Select the accessories brought with the computer.")}</p>
+            <div className="accessory-options">
+              {repairAccessoryOptions.map(accessory => <label key={accessory}>
+                <input
+                  type="checkbox"
+                  checked={repairAccessories.includes(accessory)}
+                  onChange={() => setRepairAccessories(items => items.includes(accessory)
+                    ? items.filter(item => item !== accessory)
+                    : [...items, accessory])}
+                />
+                {t(accessory)}
+              </label>)}
+            </div>
+            {repairAccessories.includes("Other") && <label>{t("Other accessory details")}<input
+              required
+              maxLength="73"
+              value={otherAccessoryDetails}
+              onChange={event => setOtherAccessoryDetails(event.target.value)}
+            /></label>}
           </fieldset>
-          {canWorkRepairs && <label>{t("Assigned technician")}<select name="technicianUserId" defaultValue=""><option value="">{t("Unassigned")}</option>{technicians.map(technician => <option key={technician.id} value={technician.id}>{technician.name}</option>)}</select></label>}
+          {canWorkRepairs && <label>{t("Assigned to")}<select name="technicianUserId" defaultValue=""><option value="">{t("Unassigned")}</option>{technicians.map(assignee => <option key={assignee.id} value={assignee.id}>{assignee.name} · {t(assignee.role === "admin" ? "Administrator" : "technician")}</option>)}</select></label>}
         </> : modal === "Add Faculty" || modal === "Edit Faculty" ? <>
           <label>{t("Faculty name")}<input name="name" required maxLength="160" defaultValue={editingItem?.name || ""} /></label>
           {editingItem && <label>{t("Status")}<select name="active" defaultValue={String(editingItem.active)}><option value="true">{t("Active")}</option><option value="false">{t("Inactive")}</option></select></label>}
@@ -1063,26 +1267,28 @@ function App() {
           <label>{t("Phone number")}<input name="phone" required maxLength="40" placeholder="+252 ..." /></label>
           <label>{t("Semester")}<input name="semester" required maxLength="80" placeholder={t("e.g. Semester 1")} /></label>
           <h3 className="form-section-title">{t("Computer information")}</h3>
-          <label>{t("Computer type")}<input name="computerType" required maxLength="80" placeholder={t("Laptop or desktop")} /></label>
-          <label>{t("Brand")}<input name="brand" required maxLength="100" /></label>
-          <label>{t("Color")}<input name="color" required maxLength="60" /></label>
+          {computerInformationFields}
         </> : modal === "Edit Computer" ? <>
           <label>{t("Student")}<select name="studentId" required value={selectedStudentId} onChange={event => setSelectedStudentId(event.target.value)}><option value="">{t("Select a student")}</option>{students.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.studentId}</option>)}</select></label>
-          <label>{t("Computer type")}<input name="computerType" required maxLength="80" defaultValue={editingItem?.computerType || ""} placeholder={t("Laptop or desktop")} /></label>
-          <label>{t("Brand")}<input name="brand" required maxLength="100" defaultValue={editingItem?.brand || ""} /></label>
-          <label>{t("Color")}<input name="color" required maxLength="60" defaultValue={editingItem?.color || ""} /></label>
+          {computerInformationFields}
         </> : modal === "Create User" ? <>
-          <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>
-          <label>{t("Email")}<input name="email" type="email" autoComplete="username" required maxLength="254" /></label>
-          <label>{t(newAccountRole === "customer" ? "Six-digit customer PIN" : "Temporary password")}<input
+          {newAccountRole !== "customer" && <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>}
+          {newAccountRole === "customer"
+            ? <>
+              <label>{t("Username")}<input name="username" autoComplete="username" required minLength="3" maxLength="254" pattern="\S+" /></label>
+              <label>{t("Assigned student")}<select name="studentRecordId" defaultValue=""><option value="">{t("No student assigned")}</option>{availableCustomerStudents.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.studentId}</option>)}</select></label>
+            </>
+            : <label>{t("Email")}<input name="email" type="email" autoComplete="username" required maxLength="254" /></label>}
+          <label>{t(newAccountRole === "customer" ? "Four-digit customer PIN" : "Temporary password")}<input
             name="password"
             type="password"
             autoComplete="new-password"
             inputMode={newAccountRole === "customer" ? "numeric" : undefined}
-            pattern={newAccountRole === "customer" ? "[0-9]{6}" : undefined}
+            pattern={newAccountRole === "customer" ? "[0-9]{4}" : undefined}
+            placeholder={newAccountRole === "customer" ? "0000" : undefined}
             required
-            minLength={newAccountRole === "customer" ? 6 : 12}
-            maxLength={newAccountRole === "customer" ? 6 : 128}
+            minLength={newAccountRole === "customer" ? 4 : 12}
+            maxLength={newAccountRole === "customer" ? 4 : 128}
           /></label>
           <label>{t("Role")}<select name="role" value={newAccountRole} onChange={event => setNewAccountRole(event.target.value)}>
             <option value="technician">{t("technician")}</option>
@@ -1091,33 +1297,38 @@ function App() {
             {adminCount < 2 && <option value="admin">{t("Super Administrator")}</option>}
           </select></label>
           {newAccountRole === "admin" && <small className="password-help">{t("{count}/2 Super Administrator accounts provisioned.", { count: adminCount })}</small>}
-          <small className="password-help">{t(newAccountRole === "customer" ? "Customer accounts sign in with email and a six-digit PIN, then use a tracking code to check repair status." : "Deliver the initial password through a separate secure channel.")}</small>
+          <small className="password-help">{t(newAccountRole === "customer" ? "Customer accounts sign in with a username and four-digit PIN, then use a tracking code to check repair status." : "Deliver the initial password through a separate secure channel.")}</small>
         </> : modal === "Edit User" ? <>
           <label>{t("Full name")}<input name="name" required minLength="2" maxLength="120" defaultValue={editingItem?.name || ""} /></label>
-          <label>{t("Email")}<input name="email" type="email" required maxLength="254" defaultValue={editingItem?.email || ""} /></label>
           {editingItem?.accountType === "customer"
-            ? <small className="password-help">{t("Customer viewer account")}</small>
-            : editingOwnAccount
-              ? <small className="password-help">{t("Your Super Administrator role and active status are protected to prevent lockout.")}</small>
-              : <label>{t("Role")}<select name="role" defaultValue={editingItem?.role || "viewer"}>
-                <option value="technician">{t("technician")}</option>
-                <option value="viewer">{t("Staff viewer")}</option>
-                {(adminCount < 2 || editingItem?.role === "admin") && <option value="admin">{t("Super Administrator")}</option>}
-              </select></label>}
+            ? <>
+              <label>{t("Username")}<input name="username" required minLength="3" maxLength="254" pattern="\S+" defaultValue={editingItem?.username || editingItem?.email || ""} /></label>
+              <label>{t("Assigned student")}<select name="studentRecordId" defaultValue={editingItem?.studentRecordId || ""}><option value="">{t("No student assigned")}</option>{availableCustomerStudents.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.studentId}</option>)}</select></label>
+            </>
+            : <>
+              <label>{t("Email")}<input name="email" type="email" required maxLength="254" defaultValue={editingItem?.email || ""} /></label>
+              {editingOwnAccount
+                ? <small className="password-help">{t("Your Super Administrator role and active status are protected to prevent lockout.")}</small>
+                : <label>{t("Role")}<select name="role" defaultValue={editingItem?.role || "viewer"}>
+                  <option value="technician">{t("technician")}</option>
+                  <option value="viewer">{t("Staff viewer")}</option>
+                  {(adminCount < 2 || editingItem?.role === "admin") && <option value="admin">{t("Super Administrator")}</option>}
+                </select></label>}
+            </>}
           {!editingOwnAccount && <label>{t("Account status")}<select name="active" defaultValue={String(editingItem?.active ?? true)}>
             <option value="true">{t("Active")}</option>
             <option value="false">{t("Inactive")}</option>
           </select></label>}
-          {!editingOwnAccount && <label>{t(editingItem?.accountType === "customer" ? "New six-digit PIN (optional)" : "New password (optional)")}<input
+          {!editingOwnAccount && <label>{t(editingItem?.accountType === "customer" ? "New four-digit customer PIN (optional)" : "New password (optional)")}<input
             name="password"
             type="password"
             autoComplete="new-password"
             inputMode={editingItem?.accountType === "customer" ? "numeric" : undefined}
-            pattern={editingItem?.accountType === "customer" ? "[0-9]{6}" : undefined}
-            minLength={editingItem?.accountType === "customer" ? 6 : 12}
-            maxLength={editingItem?.accountType === "customer" ? 6 : 128}
+            pattern={editingItem?.accountType === "customer" ? "[0-9]{4}" : undefined}
+            minLength={editingItem?.accountType === "customer" ? 4 : 12}
+            maxLength={editingItem?.accountType === "customer" ? 4 : 128}
           /></label>}
-          {!editingOwnAccount && <small className="password-help">{t(editingItem?.accountType === "customer" ? "Leave the PIN blank to keep it unchanged." : "Leave the password blank to keep it unchanged.")}</small>}
+          {!editingOwnAccount && <small className="password-help">{t("Leave the password blank to keep it unchanged.")}</small>}
         </> : null}
         {modal === "New Repair Ticket" && repairsError && <p className="form-error" role="alert">{t(repairsError)}</p>}
         {modalError && <p className="form-error" role="alert">{t(modalError)}</p>}
@@ -1132,7 +1343,7 @@ function App() {
         <section className="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="repair-detail-title">
           <div className="modal-heading"><h2 id="repair-detail-title">{repair.ticket}</h2><button type="button" aria-label={t("Close")} onClick={() => setSelectedRepair("")}>×</button></div>
           <dl className="repair-details">
-            {[["Student", repair.student], ["Faculty", repair.faculty], ["Computer", repair.computer], ["Items brought", repair.accessories?.length ? repair.accessories.map(item => `${item.type} · ${item.color}`).join(", ") : "None"], ["Category", t(repair.category)], ["Issue", repair.issue], ["Description", repair.description], ["Assigned technician", repair.technician], ["Received", new Date(repair.receivedAt).toLocaleString(locale)], ["Customer pickup", repair.returnedAt ? new Date(repair.returnedAt).toLocaleString(locale) : "Not recorded"], ["Last updated", new Date(repair.updatedAt).toLocaleString(locale)]].map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}
+            {[["Student", repair.student], ["Faculty", repair.faculty], ["Computer", repair.computer], ["Items brought", repair.accessories?.length ? repair.accessories.map(item => item.color ? `${item.type} · ${item.color}` : item.type).join(", ") : "None"], ["Category", t(repair.category)], ["Issue", repair.issue], ["Description", repair.description], ["Assigned technician", repair.technician], ["Received", new Date(repair.receivedAt).toLocaleString(locale)], ["Customer pickup", repair.returnedAt ? new Date(repair.returnedAt).toLocaleString(locale) : "Not recorded"], ["Last updated", new Date(repair.updatedAt).toLocaleString(locale)]].map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}
           </dl>
           <div className="history-heading"><h3>{t("Status history")}</h3><span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span></div>
           <ol className="status-history">{repair.statusHistory.map((entry, index) => <li key={`${entry.changedAt}-${index}`}><strong>{t(entry.status)}</strong><time>{new Date(entry.changedAt).toLocaleString(locale)}</time><small>{translateRepairHistoryNote(language, entry.note)}</small></li>)}</ol>

@@ -197,9 +197,25 @@ tbody tr:last-child td { border-bottom: 0; }
 .modal input, .modal select { height: 43px; }
 .modal textarea { padding-top: 10px; padding-bottom: 10px; resize: vertical; }
 .modal input::placeholder { color: #a39d92; }
+.repair-student-search { display: grid; gap: 7px; }
+.student-search-results { display: grid; max-height: 190px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+.student-search-result { display: grid; gap: 3px; padding: 9px 11px; border: 0; border-bottom: 1px solid var(--border); background: #fff; text-align: left; }
+.student-search-result:last-child { border-bottom: 0; }
+.student-search-result:hover { background: #f4f8f7; }
+.student-search-result strong, .student-search-result span, .student-search-selection span { overflow-wrap: anywhere; }
+.student-search-result span, .student-search-selection span, .student-search-status { color: var(--muted); font-size: 12px; font-weight: 400; }
+.student-search-selection { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: #f7f6f4; }
+.student-search-selection > div { display: grid; gap: 4px; }
+.repair-computer-summary { justify-content: flex-start; }
+.student-search-selection .small-action { flex: 0 0 auto; min-height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px; background: #fff; }
+.student-search-status { margin: 0; }
+.student-search-status .text-link { margin-left: 8px; font-size: inherit; }
 .accessory-section { min-width: 0; display: grid; gap: 12px; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 9px; }
 .accessory-section legend { padding: 0 5px; font-size: 14px; font-weight: 600; }
 .accessory-section > p { margin: -4px 0 0; color: var(--muted); font-size: 12px; }
+.accessory-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.accessory-options label { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; }
+.accessory-options input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 0; accent-color: var(--teal); }
 .accessory-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .accessory-row .small-action, .accessory-section > .small-action { min-height: 35px; border: 1px solid var(--border); border-radius: 7px; background: #fff; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }

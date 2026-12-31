@@ -187,8 +187,9 @@ export function createApp(database, {
 
   app.post("/api/auth/login", authenticationLimiter, async (request, response) => {
     validateJsonObject(request);
-    const user = await auth.authenticate(request.body.email, request.body.password)
-      || await auth.authenticateCustomer(request.body.email, request.body.password);
+    const identifier = request.body.username ?? request.body.email;
+    const user = await auth.authenticate(identifier, request.body.password)
+      || await auth.authenticateCustomer(identifier, request.body.password);
     if (!user) return response.status(401).json({ error: "Email or password is incorrect." });
     await saveAuthenticatedSession(request, user);
     response.json({ user });
@@ -196,7 +197,10 @@ export function createApp(database, {
 
   app.post("/api/customer-auth/signup", authenticationLimiter, async (request, response) => {
     validateJsonObject(request);
-    const customer = await auth.createCustomerAccount(request.body);
+    const customer = await auth.createCustomerAccount({
+      username: request.body.username,
+      password: request.body.password
+    });
     await saveAuthenticatedSession(request, customer);
     response.status(201).json({ user: customer });
   });
@@ -275,12 +279,16 @@ export function createApp(database, {
     response.json(await institution.listStudents(request.query.q));
   });
 
-  app.get("/api/repair-students", authenticated, requireRoles("admin", "technician"), async (_request, response) => {
-    response.json(await institution.listRepairStudents());
+  app.get("/api/repair-students", authenticated, requireRoles("admin", "technician"), async (request, response) => {
+    response.json(await institution.listRepairStudents(request.query.q));
   });
 
   app.get("/api/technicians", authenticated, requireRoles("admin", "technician"), async (_request, response) => {
     response.json(await auth.listTechnicians());
+  });
+
+  app.get("/api/repair-assignees", authenticated, requireRoles("admin", "technician"), async (_request, response) => {
+    response.json(await auth.listRepairAssignees());
   });
 
   app.post("/api/students", authenticated, requireRoles("admin"), async (request, response) => {

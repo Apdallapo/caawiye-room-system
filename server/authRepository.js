@@ -35,9 +35,17 @@ function validatePassword(password) {
   return password;
 }
 
+function validateCustomerUsername(username) {
+  if (typeof username !== "string" || username.trim().length < 3 || username.trim().length > 254
+    || /\s/.test(username.trim())) {
+    throw inputError("Username must be between 3 and 254 characters and contain no spaces.");
+  }
+  return username.trim().toLowerCase();
+}
+
 function validateCustomerPin(pin) {
-  if (typeof pin !== "string" || !/^\d{6}$/.test(pin)) {
-    throw inputError("Customer PIN must be exactly six numeric digits.");
+  if (typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
+    throw inputError("Customer PIN must be exactly four numeric digits.");
   }
   return pin;
 }
@@ -88,10 +96,23 @@ function publicCustomer(customer) {
     id: customer.id,
     name: customer.name,
     email: customer.email,
+    username: customer.username ?? customer.email,
+    studentRecordId: customer.student_record_id ?? customer.studentRecordId ?? null,
+    studentName: customer.student_name ?? customer.studentName ?? "",
     role: "customer",
     active: Boolean(customer.active),
     createdAt: customer.created_at
   };
+}
+
+function duplicateAccountError(error) {
+  if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+    if (error.message.includes("customer_accounts.student_record_id")) {
+      throw inputError("This student already has a customer account assigned.", 409);
+    }
+    throw inputError("An account with this username already exists.", 409);
+  }
+  throw error;
 }
 
 function duplicateEmailError(error) {
@@ -117,15 +138,31 @@ export function createAuthRepository(database) {
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      username TEXT,
       password_hash TEXT NOT NULL,
       active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      student_record_id INTEGER REFERENCES students(id) ON DELETE SET NULL
     );
+  `);
+  const customerColumns = new Set(database.pragma("table_info(customer_accounts)").map(column => column.name));
+  if (!customerColumns.has("username")) {
+    database.exec("ALTER TABLE customer_accounts ADD COLUMN username TEXT");
+  }
+  if (!customerColumns.has("student_record_id")) {
+    database.exec("ALTER TABLE customer_accounts ADD COLUMN student_record_id INTEGER REFERENCES students(id) ON DELETE SET NULL");
+  }
+  database.exec("UPDATE customer_accounts SET username = lower(trim(email)) WHERE username IS NULL");
+  database.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS customer_accounts_username_lower_idx
+    ON customer_accounts(lower(username));
+    CREATE UNIQUE INDEX IF NOT EXISTS customer_accounts_student_record_unique_idx
+    ON customer_accounts(student_record_id)
   `);
 
   const findByEmail = database.prepare("SELECT * FROM users WHERE email = ? COLLATE NOCASE");
   const findById = database.prepare("SELECT * FROM users WHERE id = ?");
-  const findCustomerByEmail = database.prepare("SELECT * FROM customer_accounts WHERE email = ? COLLATE NOCASE");
+  const findCustomerByUsername = database.prepare("SELECT * FROM customer_accounts WHERE username = ? COLLATE NOCASE");
   const findCustomerById = database.prepare("SELECT * FROM customer_accounts WHERE id = ?");
 
   function setupRequired() {
@@ -148,8 +185,11 @@ export function createAuthRepository(database) {
   function listAccounts() {
     const staff = list().map(account => ({ ...account, accountType: "staff" }));
     const customers = database.prepare(`
-      SELECT id, name, email, active, created_at
-      FROM customer_accounts ORDER BY name, id
+      SELECT ca.id, ca.name, ca.email, ca.username, ca.active, ca.created_at,
+        ca.student_record_id, s.full_name AS student_name
+      FROM customer_accounts ca
+      LEFT JOIN students s ON s.id = ca.student_record_id
+      ORDER BY ca.name, ca.id
     `).all().map(account => ({ ...publicCustomer(account), accountType: "customer" }));
     return [...staff, ...customers].sort((left, right) =>
       left.name.localeCompare(right.name) || left.id - right.id || left.accountType.localeCompare(right.accountType));
@@ -160,6 +200,15 @@ export function createAuthRepository(database) {
       SELECT id, name
       FROM users
       WHERE role = 'technician' AND active = 1
+      ORDER BY name, id
+    `).all();
+  }
+
+  function listRepairAssignees() {
+    return database.prepare(`
+      SELECT id, name, role
+      FROM users
+      WHERE role IN ('admin', 'technician') AND active = 1
       ORDER BY name, id
     `).all();
   }
@@ -177,7 +226,7 @@ export function createAuthRepository(database) {
       if (role === "admin" && database.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get().count >= 2) {
         throw inputError("Only two Super Administrator accounts are allowed.", 409);
       }
-      if (findCustomerByEmail.get(email)) {
+      if (findCustomerByUsername.get(email)) {
         throw inputError("An account with this email already exists.", 409);
       }
       try {
@@ -203,7 +252,7 @@ export function createAuthRepository(database) {
     const passwordHash = await hashPassword(validatePassword(input.password));
     const insert = database.transaction(() => {
       if (!setupRequired()) throw inputError("Initial administrator setup is already complete.", 409);
-      if (findCustomerByEmail.get(email)) {
+      if (findCustomerByUsername.get(email)) {
         throw inputError("An account with this email already exists.", 409);
       }
       const result = database.prepare(`
@@ -229,20 +278,28 @@ export function createAuthRepository(database) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw inputError("Account details must be a JSON object.");
     }
-    const name = validateName(input.name);
-    const email = normalizeEmail(input.email);
+    const username = validateCustomerUsername(input.username);
+    const name = username;
+    const studentRecordId = input.studentRecordId == null || input.studentRecordId === ""
+      ? null
+      : validateAccountId(input.studentRecordId);
     const passwordHash = await hashPassword(validateCustomerPin(input.password));
     const insert = database.transaction(() => {
       if (setupRequired()) throw inputError("Customer sign-up is unavailable until system setup is complete.", 409);
-      if (findByEmail.get(email)) throw inputError("An account with this email already exists.", 409);
+      if (findByEmail.get(username) || findCustomerByUsername.get(username)) {
+        throw inputError("An account with this username already exists.", 409);
+      }
+      if (studentRecordId !== null && !database.prepare("SELECT 1 FROM students WHERE id = ?").get(studentRecordId)) {
+        throw inputError("Choose an existing student.");
+      }
       try {
         const result = database.prepare(`
-          INSERT INTO customer_accounts (name, email, password_hash, created_at)
-          VALUES (?, ?, ?, ?)
-        `).run(name, email, passwordHash, new Date().toISOString());
+          INSERT INTO customer_accounts (name, email, username, password_hash, created_at, student_record_id)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(name, username, username, passwordHash, new Date().toISOString(), studentRecordId);
         return publicCustomer(findCustomerById.get(result.lastInsertRowid));
       } catch (error) {
-        duplicateEmailError(error);
+        duplicateAccountError(error);
       }
     });
     return insert();
@@ -271,7 +328,7 @@ export function createAuthRepository(database) {
       )) {
         throw inputError("You cannot change your own role, active status, or password here.", 409);
       }
-      if (findCustomerByEmail.get(email)) throw inputError("An account with this email already exists.", 409);
+      if (findCustomerByUsername.get(email)) throw inputError("An account with this email already exists.", 409);
 
       const totalAdmins = database.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get().count;
       if (current.role !== "admin" && role === "admin" && totalAdmins >= 2) {
@@ -309,33 +366,59 @@ export function createAuthRepository(database) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw inputError("Account details must be a JSON object.");
     }
-    const name = validateName(input.name);
-    const email = normalizeEmail(input.email);
+    const username = validateCustomerUsername(input.username);
+    const requestedName = typeof input.name === "string" && input.name.trim()
+      ? validateName(input.name)
+      : null;
+    const requestedStudentRecordId = input.studentRecordId === undefined
+      ? undefined
+      : input.studentRecordId == null || input.studentRecordId === ""
+        ? null
+        : validateAccountId(input.studentRecordId);
     if (typeof input.active !== "boolean") throw inputError("Account active must be true or false.");
     const passwordHash = input.password === undefined || input.password === null || input.password === ""
       ? null
       : await hashPassword(validateCustomerPin(input.password));
 
     const update = database.transaction(() => {
-      if (!findCustomerById.get(id)) throw inputError("Customer account was not found.", 404);
-      if (findByEmail.get(email)) throw inputError("An account with this email already exists.", 409);
+      const current = findCustomerById.get(id);
+      if (!current) throw inputError("Customer account was not found.", 404);
+      const name = requestedName || current.name;
+      const studentRecordId = requestedStudentRecordId === undefined
+        ? current.student_record_id ?? null
+        : requestedStudentRecordId;
+      if (findByEmail.get(username)) {
+        throw inputError("An account with this username already exists.", 409);
+      }
       if (database.prepare(`
-        SELECT 1 FROM customer_accounts WHERE email = ? COLLATE NOCASE AND id <> ?
-      `).get(email, id)) {
-        throw inputError("An account with this email already exists.", 409);
+        SELECT 1 FROM customer_accounts WHERE username = ? COLLATE NOCASE AND id <> ?
+      `).get(username, id)) {
+        throw inputError("An account with this username already exists.", 409);
       }
-      if (passwordHash) {
-        database.prepare(`
-          UPDATE customer_accounts SET name = ?, email = ?, active = ?, password_hash = ?
-          WHERE id = ?
-        `).run(name, email, Number(input.active), passwordHash, id);
-      } else {
-        database.prepare(`
-          UPDATE customer_accounts SET name = ?, email = ?, active = ?
-          WHERE id = ?
-        `).run(name, email, Number(input.active), id);
+      if (studentRecordId !== null && !database.prepare("SELECT 1 FROM students WHERE id = ?").get(studentRecordId)) {
+        throw inputError("Choose an existing student.");
       }
-      return publicCustomer(findCustomerById.get(id));
+      if (studentRecordId !== null && database.prepare(`
+        SELECT 1 FROM customer_accounts WHERE student_record_id = ? AND id <> ?
+      `).get(studentRecordId, id)) {
+        throw inputError("This student already has a customer account assigned.", 409);
+      }
+      try {
+        if (passwordHash) {
+          database.prepare(`
+            UPDATE customer_accounts SET name = ?, email = ?, username = ?, active = ?, password_hash = ?, student_record_id = ?
+            WHERE id = ?
+          `).run(name, username, username, Number(input.active), passwordHash, studentRecordId, id);
+        } else {
+          database.prepare(`
+            UPDATE customer_accounts SET name = ?, email = ?, username = ?, active = ?, student_record_id = ?
+            WHERE id = ?
+          `).run(name, username, username, Number(input.active), studentRecordId, id);
+        }
+        return publicCustomer(findCustomerById.get(id));
+      } catch (error) {
+        duplicateAccountError(error);
+      }
     });
     return update();
   }
@@ -377,8 +460,8 @@ export function createAuthRepository(database) {
   }
 
   async function authenticateCustomer(emailInput, passwordInput) {
-    const email = typeof emailInput === "string" ? emailInput.trim().toLowerCase() : "";
-    const customer = email ? findCustomerByEmail.get(email) : null;
+    const username = typeof emailInput === "string" ? emailInput.trim().toLowerCase() : "";
+    const customer = username ? findCustomerByUsername.get(username) : null;
     const hash = customer?.password_hash || (dummyPasswordHash ||= await hashPassword("invalid-login-timing-placeholder"));
     const valid = await verifyPassword(typeof passwordInput === "string" ? passwordInput : "", hash);
     if (!customer || !customer.active || !valid) return null;
@@ -386,7 +469,7 @@ export function createAuthRepository(database) {
   }
 
   return {
-    setupRequired, getById, getCustomerById, list, listAccounts, listTechnicians,
+    setupRequired, getById, getCustomerById, list, listAccounts, listTechnicians, listRepairAssignees,
     createFirstAdmin, createUser, createCustomerAccount, updateUser, updateCustomerAccount,
     deleteUser, deleteCustomerAccount, authenticate, authenticateCustomer
   };

@@ -165,7 +165,7 @@ test("PostgreSQL migrations, API roles, records, transactions and sessions", {
 
   const customer = await send(base, "/customer-auth/signup", {
     method: "POST",
-    body: { name: "Test Customer", email: "customer@example.test", password: "123456" }
+    body: { username: "test-customer", password: "1234" }
   });
   assert.equal(customer.status, 201);
   const customerCookie = sessionCookie(customer);

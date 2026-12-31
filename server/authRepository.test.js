@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { createAuthRepository, hashPassword, verifyPassword } from "./authRepository.js";
+import { createInstitutionRepository } from "./institutionRepository.js";
 
 function createTestRepository(t) {
   const database = new Database(":memory:");
   t.after(() => database.close());
+  createInstitutionRepository(database);
   return createAuthRepository(database);
 }
 
@@ -74,7 +76,7 @@ test("authentication is case-insensitive and user creation enforces role and uni
   );
 });
 
-test("customer accounts require a six-digit PIN and authenticate separately", async t => {
+test("customer accounts use usernames and four-digit PINs and authenticate separately", async t => {
   const repository = createTestRepository(t);
   await repository.createFirstAdmin({
     name: "First Admin",
@@ -82,22 +84,73 @@ test("customer accounts require a six-digit PIN and authenticate separately", as
     password: "a-strong-password-123"
   });
 
-  for (const password of ["12345", "1234567", "12a456"]) {
+  for (const username of ["ab", "customer name"]) {
     await assert.rejects(
-      repository.createCustomerAccount({ name: "Customer", email: "customer@example.test", password }),
-      /Customer PIN must be exactly six numeric digits/
+      repository.createCustomerAccount({ username, password: "1234" }),
+      /Username must be between 3 and 254 characters and contain no spaces/
+    );
+  }
+  for (const pin of ["123", "12345", "12a4"]) {
+    await assert.rejects(
+      repository.createCustomerAccount({ username: "customer", password: pin }),
+      /Customer PIN must be exactly four numeric digits/
     );
   }
   const customer = await repository.createCustomerAccount({
-    name: "Customer",
-    email: "customer@example.test",
-    password: "123456"
+    username: "Customer.One",
+    password: "1234"
   });
 
   assert.equal(customer.role, "customer");
-  assert.equal((await repository.authenticateCustomer("CUSTOMER@example.test", "123456")).id, customer.id);
-  assert.equal(await repository.authenticateCustomer("customer@example.test", "12345"), null);
-  assert.equal(await repository.authenticate("customer@example.test", "123456"), null);
+  assert.equal(customer.username, "customer.one");
+  assert.equal((await repository.authenticateCustomer("CUSTOMER.ONE", "1234")).id, customer.id);
+  assert.equal(await repository.authenticateCustomer("customer.one", "1235"), null);
+  assert.equal(await repository.authenticate("customer.one", "1234"), null);
+});
+
+test("customer accounts can be assigned to one student each", async t => {
+  const database = new Database(":memory:");
+  t.after(() => database.close());
+  const institution = createInstitutionRepository(database);
+  const repository = createAuthRepository(database);
+  const admin = await repository.createFirstAdmin({
+    name: "First Admin",
+    email: "admin@example.test",
+    password: "a-strong-password-123"
+  });
+  const faculty = institution.createFaculty({ name: "Engineering" });
+  const department = institution.createDepartment({ facultyId: faculty.id, name: "Computing" });
+  const student = institution.createStudent({
+    studentId: "CUST-001",
+    fullName: "Student One",
+    facultyId: faculty.id,
+    departmentId: department.id,
+    phone: "555-0100",
+    semester: "Semester 1"
+  });
+  const customer = await repository.createCustomerAccount({
+    name: "Student One Parent",
+    username: "student.one",
+    password: "1234",
+    studentRecordId: student.id
+  });
+  assert.equal(customer.studentRecordId, student.id);
+  assert.equal(customer.username, "student.one");
+  assert.equal(repository.listAccounts().find(account =>
+    account.id === customer.id && account.accountType === "customer").studentName, student.fullName);
+  await assert.rejects(repository.createCustomerAccount({
+    username: "second.customer",
+    password: "1235",
+    studentRecordId: student.id
+  }), { statusCode: 409 });
+  await repository.updateCustomerAccount(customer.id, {
+    name: "Student One Parent",
+    username: "student.parent",
+    studentRecordId: "",
+    active: true
+  });
+  assert.equal(repository.getCustomerById(customer.id).studentRecordId, null);
+  assert.equal(admin.role, "admin");
 });
 
 test("administrators can manage staff and customer accounts without losing the last active admin", async t => {
@@ -121,8 +174,8 @@ test("administrators can manage staff and customer accounts without losing the l
   });
   const customer = await repository.createCustomerAccount({
     name: "Customer",
-    email: "customer@example.test",
-    password: "123456"
+    username: "customer.one",
+    password: "1234"
   });
 
   assert.deepEqual(repository.listAccounts().map(account => account.accountType).sort(), ["customer", "staff", "staff", "staff"]);
@@ -139,12 +192,12 @@ test("administrators can manage staff and customer accounts without losing the l
 
   const updatedCustomer = await repository.updateCustomerAccount(customer.id, {
     name: "Updated Customer",
-    email: "updated-customer@example.test",
+    username: "updated-customer",
     active: true,
-    password: "654321"
+    password: "4321"
   });
   assert.equal(updatedCustomer.role, "customer");
-  assert.equal((await repository.authenticateCustomer("updated-customer@example.test", "654321")).id, customer.id);
+  assert.equal((await repository.authenticateCustomer("updated-customer", "4321")).id, customer.id);
   assert.equal((await repository.updateUser(otherAdmin.id, {
     name: "Second Admin",
     email: "admin2@example.test",

@@ -68,6 +68,43 @@ test("existing computers can receive private tracking IDs without exposing the I
   const reissued = institution.issueComputerTrackingId(originalComputer.id);
   assert.equal(institution.getCustomerComputer(issued.trackingCode), null);
   assert.equal(institution.getCustomerComputer(reissued.trackingCode).computerType, "Laptop");
+
+  const editedComputer = institution.updateComputer(originalComputer.id, {
+    studentId: originalComputer.studentId,
+    computerType: "Desktop",
+    brand: "Campus Custom Brand",
+    color: "Turquoise"
+  });
+  assert.equal(editedComputer.computerType, "Desktop");
+  assert.equal(editedComputer.brand, "Campus Custom Brand");
+  assert.equal(editedComputer.color, "Turquoise");
+});
+
+test("repair student searches match names, student IDs, and phone numbers with bounded results", t => {
+  const database = new Database(":memory:");
+  t.after(() => database.close());
+  const institution = createInstitutionRepository(database);
+  const faculty = institution.createFaculty({ name: "Engineering" });
+  const department = institution.createDepartment({ facultyId: faculty.id, name: "Computer Science" });
+
+  for (let index = 1; index <= 25; index++) {
+    institution.createStudent({
+      studentId: `LOOKUP-${String(index).padStart(2, "0")}`,
+      fullName: `Search Candidate ${index}`,
+      facultyId: faculty.id,
+      departmentId: department.id,
+      phone: `+252 61 555 ${String(index).padStart(4, "0")}`,
+      semester: "Semester 1"
+    });
+  }
+
+  assert.equal(institution.listRepairStudents("Search Candidate").length, 20);
+  assert.equal(institution.listRepairStudents("LOOKUP-07")[0].fullName, "Search Candidate 7");
+  const phoneSearch = institution.listRepairStudents("555 0007");
+  assert.equal(phoneSearch.length, 1);
+  assert.equal(phoneSearch[0].studentId, "LOOKUP-07");
+  assert.equal(phoneSearch[0].faculty, "Engineering");
+  assert.equal(phoneSearch[0].department, "Computer Science");
 });
 
 test("deletion blocks linked records and succeeds after dependencies are removed", t => {
