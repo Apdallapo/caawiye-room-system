@@ -58,6 +58,7 @@ test("existing computers can receive private tracking IDs without exposing the I
   assert.equal(originalComputer.trackingCodeIssued, false);
 
   const issued = institution.issueComputerTrackingId(originalComputer.id);
+  assert.match(issued.trackingCode, /^\d{4}$/);
   assert.equal(issued.computer.trackingCodeIssued, true);
   assert.equal(institution.getCustomerComputer(issued.trackingCode).studentName, "Amina Hassan");
   assert.equal(institution.getCustomerComputer(issued.trackingCode.toLowerCase()).studentName, "Amina Hassan");

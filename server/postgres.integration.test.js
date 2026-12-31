@@ -122,7 +122,7 @@ test("PostgreSQL migrations, API roles, records, transactions and sessions", {
     }
   }).then(response => response.json());
   assert.equal(registration.createdStudent, true);
-  assert.match(registration.trackingCode, /^CRW-/);
+  assert.match(registration.trackingCode, /^\d{4}$/);
 
   const repair = await send(base, "/repairs", {
     method: "POST",

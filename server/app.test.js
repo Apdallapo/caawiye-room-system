@@ -482,7 +482,7 @@ test("computer registration creates linked students and dashboard totals match f
   assert.equal(registrations[0].student.id, registrations[1].student.id);
   const trackingCodes = registrations.map(registration => registration.computer.trackingCode);
   assert.equal(new Set(trackingCodes).size, 4);
-  assert.match(trackingCodes[0], /^CRW(?:-[A-F0-9]{4}){8}$/);
+  assert.match(trackingCodes[0], /^\d{4}$/);
 
   const conflictingStudent = await request(base, "/computer-registrations", {
     method: "POST",
@@ -630,7 +630,7 @@ test("computer registration creates linked students and dashboard totals match f
     { type: "Laptop bag", color: "Black" },
     { type: "Charger", color: "White" }
   ]);
-  assert.match(savedIntake.computer.trackingCode, /^CRW(?:-[A-F0-9]{4}){8}$/);
+  assert.match(savedIntake.computer.trackingCode, /^\d{4}$/);
   const trackedIntake = await request(base, "/customer/tracking", {
     method: "POST", cookie: customerCookie, body: { code: savedIntake.computer.trackingCode }
   }).then(response => response.json());
@@ -772,7 +772,7 @@ test("institution records persist, validate relationships, and enforce role acce
   });
   assert.equal(reissuedTrackingId.status, 200);
   const reissued = await reissuedTrackingId.json();
-  assert.match(reissued.trackingCode, /^CRW(?:-[A-F0-9]{4}){8}$/);
+  assert.match(reissued.trackingCode, /^\d{4}$/);
   assert.notEqual(reissued.trackingCode, computer.trackingCode);
   const technicianOptions = await request(base, "/technicians", { cookie: technicianCookie }).then(response => response.json());
   assert.deepEqual(technicianOptions, [{ id: technicianCreated.id, name: "Repair Technician" }]);

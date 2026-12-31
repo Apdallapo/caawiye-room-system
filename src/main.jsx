@@ -88,9 +88,9 @@ function CustomerPortal({ language, onLanguageChange, user, onLogout, onLookup, 
     <div className="brand"><span className="brandmark"><Icon name="repair" size={27} /></span><span><strong>Caawiye Room</strong><small>SNU Computer Repair</small></span></div>
     <div className="customer-account"><span>{t("Customer viewer")} · {user.name}</span><button className="text-link" onClick={onLogout}>{t("Sign out")}</button></div>
     <h1>{t("Check your computer")}</h1>
-    <p>{t("Enter the private tracking ID given to you when your computer was registered.")}</p>
+    <p>{t("Enter the four-digit tracking code given to you when your computer was registered.")}</p>
     <form className="auth-form" onSubmit={onLookup}>
-      <label>{t("Computer tracking ID")}<input name="trackingCode" autoComplete="off" required maxLength="48" placeholder="CRW-XXXX-XXXX-…" /></label>
+      <label>{t("Four-digit tracking code")}<input name="trackingCode" autoComplete="off" inputMode="numeric" required maxLength="48" placeholder="0000" /></label>
       <button className="primary" type="submit" disabled={trackingLoading}>{t(trackingLoading ? "Checking…" : "Check status")}</button>
     </form>
     {trackingError && <p className="form-error" role="alert">{t(trackingError)}</p>}
@@ -109,7 +109,7 @@ function CustomerPortal({ language, onLanguageChange, user, onLogout, onLookup, 
       </dl>
       {!repair && <p className="empty-state">{t("This computer is registered, but no repair ticket has been recorded yet.")}</p>}
     </section>}
-    <small className="demo-note">{t("Keep your tracking ID private. It grants access to the linked student and computer status.")}</small>
+    <small className="demo-note">{t("Keep your tracking code private. It grants access to the linked student and computer status.")}</small>
   </section></div>;
 }
 
@@ -1091,7 +1091,7 @@ function App() {
             {adminCount < 2 && <option value="admin">{t("Super Administrator")}</option>}
           </select></label>
           {newAccountRole === "admin" && <small className="password-help">{t("{count}/2 Super Administrator accounts provisioned.", { count: adminCount })}</small>}
-          <small className="password-help">{t(newAccountRole === "customer" ? "Customer accounts can only use their tracking ID and six-digit PIN." : "Deliver the initial password through a separate secure channel.")}</small>
+          <small className="password-help">{t(newAccountRole === "customer" ? "Customer accounts sign in with email and a six-digit PIN, then use a tracking code to check repair status." : "Deliver the initial password through a separate secure channel.")}</small>
         </> : modal === "Edit User" ? <>
           <label>{t("Full name")}<input name="name" required minLength="2" maxLength="120" defaultValue={editingItem?.name || ""} /></label>
           <label>{t("Email")}<input name="email" type="email" required maxLength="254" defaultValue={editingItem?.email || ""} /></label>

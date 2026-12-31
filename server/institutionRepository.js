@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createTrackingCode as chooseTrackingCode, trackingCodeHash } from "./trackingCodes.js";
 
 function inputError(message, statusCode = 400) {
   const error = new Error(message);
@@ -122,15 +122,12 @@ export function createInstitutionRepository(database) {
   const deleteComputerRecord = database.prepare("DELETE FROM computers WHERE id = ?");
 
   function createTrackingCode() {
-    const token = randomBytes(16).toString("hex").toUpperCase();
-    return `CRW-${token.match(/.{4}/g).join("-")}`;
-  }
-
-  function trackingCodeHash(value) {
-    if (typeof value !== "string") return null;
-    const normalized = value.toUpperCase().replace(/[-\s]/g, "");
-    if (!/^CRW[0-9A-F]{32}$/.test(normalized)) return null;
-    return createHash("sha256").update(normalized).digest("hex");
+    const usedHashes = new Set(database.prepare(`
+      SELECT tracking_code_hash FROM computers WHERE tracking_code_hash IS NOT NULL
+    `).all().map(row => row.tracking_code_hash));
+    const code = chooseTrackingCode(usedHashes);
+    if (!code) throw inputError("No unused four-digit tracking codes are available.", 409);
+    return code;
   }
 
   function getFaculty(id) {
@@ -371,13 +368,18 @@ export function createInstitutionRepository(database) {
   }
 
   function insertComputer(studentId, computerType, brand, color) {
-    const trackingCode = createTrackingCode();
-    const result = database.prepare(`
-      INSERT INTO computers (student_id, computer_type, brand, color, created_at, tracking_code_hash)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(studentId, computerType, brand, color, new Date().toISOString(), trackingCodeHash(trackingCode));
-    const computer = listComputers().find(row => row.id === Number(result.lastInsertRowid));
-    return { ...computer, trackingCode };
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const trackingCode = createTrackingCode();
+      const result = database.prepare(`
+        INSERT INTO computers (student_id, computer_type, brand, color, created_at, tracking_code_hash)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (tracking_code_hash) DO NOTHING
+      `).run(studentId, computerType, brand, color, new Date().toISOString(), trackingCodeHash(trackingCode));
+      if (result.changes === 0) continue;
+      const computer = listComputers().find(row => row.id === Number(result.lastInsertRowid));
+      return { ...computer, trackingCode };
+    }
+    throw inputError("Could not issue a unique tracking code. Please try again.", 409);
   }
 
   function getCustomerComputer(code) {
@@ -397,13 +399,22 @@ export function createInstitutionRepository(database) {
   function issueComputerTrackingId(idInput) {
     const computerId = validateId(idInput, "Computer");
     if (!computerById.get(computerId)) throw notFound("Computer was not found.");
-    const trackingCode = createTrackingCode();
-    database.prepare("UPDATE computers SET tracking_code_hash = ? WHERE id = ?")
-      .run(trackingCodeHash(trackingCode), computerId);
-    return {
-      computer: listComputers().find(computer => computer.id === computerId),
-      trackingCode
-    };
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const trackingCode = createTrackingCode();
+      try {
+        const result = database.prepare("UPDATE computers SET tracking_code_hash = ? WHERE id = ?")
+          .run(trackingCodeHash(trackingCode), computerId);
+        if (result.changes === 0) throw notFound("Computer was not found.");
+        return {
+          computer: listComputers().find(computer => computer.id === computerId),
+          trackingCode
+        };
+      } catch (error) {
+        if (error.code !== "SQLITE_CONSTRAINT_UNIQUE"
+          || !error.message.includes("computers.tracking_code_hash")) throw error;
+      }
+    }
+    throw inputError("Could not issue a unique tracking code. Please try again.", 409);
   }
 
   function saveComputer(input, idInput = null) {

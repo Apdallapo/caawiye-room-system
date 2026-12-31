@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createTrackingCode as chooseTrackingCode, trackingCodeHash } from "./trackingCodes.js";
 
 function inputError(message, statusCode = 400) {
   const error = new Error(message);
@@ -354,28 +354,31 @@ export function createPostgresInstitutionRepository(database) {
     }));
   }
 
-  function createTrackingCode() {
-    const token = randomBytes(16).toString("hex").toUpperCase();
-    return `CRW-${token.match(/.{4}/g).join("-")}`;
-  }
-
-  function trackingCodeHash(value) {
-    if (typeof value !== "string") return null;
-    const normalized = value.toUpperCase().replace(/[-\s]/g, "");
-    if (!/^CRW[0-9A-F]{32}$/.test(normalized)) return null;
-    return createHash("sha256").update(normalized).digest("hex");
+  async function createTrackingCode() {
+    const { rows } = await database.query(`
+      SELECT tracking_code_hash FROM computers WHERE tracking_code_hash IS NOT NULL
+    `);
+    const usedHashes = new Set(rows.map(row => row.tracking_code_hash));
+    const code = chooseTrackingCode(usedHashes);
+    if (!code) throw inputError("No unused four-digit tracking codes are available.", 409);
+    return code;
   }
 
   async function insertComputer(studentId, computerType, brand, color) {
-    const trackingCode = createTrackingCode();
-    const { rows } = await database.query(`
-      INSERT INTO computers (student_id, computer_type, brand, color, created_at, tracking_code_hash)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING id
-    `, [studentId, computerType, brand, color, new Date().toISOString(), trackingCodeHash(trackingCode)]);
-    const computerId = rows[0].id;
-    const computer = (await listComputers()).find(row => row.id === computerId);
-    return { ...computer, trackingCode };
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const trackingCode = await createTrackingCode();
+      const { rows } = await database.query(`
+        INSERT INTO computers (student_id, computer_type, brand, color, created_at, tracking_code_hash)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (tracking_code_hash) DO NOTHING
+        RETURNING id
+      `, [studentId, computerType, brand, color, new Date().toISOString(), trackingCodeHash(trackingCode)]);
+      if (!rows[0]) continue;
+      const computerId = rows[0].id;
+      const computer = (await listComputers()).find(row => row.id === computerId);
+      return { ...computer, trackingCode };
+    }
+    throw inputError("Could not issue a unique tracking code. Please try again.", 409);
   }
 
   async function getCustomerComputer(code) {
@@ -395,16 +398,25 @@ export function createPostgresInstitutionRepository(database) {
 
   async function issueComputerTrackingId(idInput) {
     const computerId = validateId(idInput, "Computer");
-    const trackingCode = createTrackingCode();
-    const { rowCount } = await database.query(
-      "UPDATE computers SET tracking_code_hash = $1 WHERE id = $2",
-      [trackingCodeHash(trackingCode), computerId]
-    );
-    if (!rowCount) throw notFound("Computer was not found.");
-    return {
-      computer: (await listComputers()).find(computer => computer.id === computerId),
-      trackingCode
-    };
+    const { rows: existingComputers } = await database.query("SELECT id FROM computers WHERE id = $1", [computerId]);
+    if (!existingComputers[0]) throw notFound("Computer was not found.");
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const trackingCode = await createTrackingCode();
+      try {
+        const { rowCount } = await database.query(
+          "UPDATE computers SET tracking_code_hash = $1 WHERE id = $2",
+          [trackingCodeHash(trackingCode), computerId]
+        );
+        if (!rowCount) throw notFound("Computer was not found.");
+        return {
+          computer: (await listComputers()).find(computer => computer.id === computerId),
+          trackingCode
+        };
+      } catch (error) {
+        if (error.code !== "23505" || error.constraint !== "computers_tracking_code_hash_idx") throw error;
+      }
+    }
+    throw inputError("Could not issue a unique tracking code. Please try again.", 409);
   }
 
   async function saveComputer(input, idInput = null) {
