@@ -13,6 +13,8 @@ import {
 } from "./authApi.js";
 import { getCustomerComputer, signUpCustomer } from "./customerApi.js";
 import { getDashboardSummary } from "./dashboardApi.js";
+import { downloadReportCsv } from "./reportCsv.js";
+import { getReports } from "./reportsApi.js";
 import { getRecentRepairUpdates } from "./repairNotifications.js";
 import {
   createDepartment, createFaculty, createStudent, deleteComputer, deleteDepartment, deleteFaculty, deleteStudent,
@@ -123,6 +125,227 @@ function CustomerPortal({ language, onLanguageChange, user, onLogout, onLookup, 
   </section></div>;
 }
 
+function ReportsSection({
+  report, loading, error, from, to, searches, onFromChange, onToChange, onSearchChange,
+  onSubmit, onSearch, onRetry, t, locale
+}) {
+  const repairs = report?.repairs;
+  const monthlyTrend = report?.monthlyRepairTrend || [];
+  const maxMonthTotal = Math.max(1, ...monthlyTrend.map(row => row.total));
+  const percent = (value, total) => total ? Math.round(value / total * 1000) / 10 : 0;
+  const share = (value, total) => <span className="report-share">
+    <span>{percent(value, total)}%</span>
+    <span className="report-meter" aria-hidden="true"><i style={{ width: `${percent(value, total)}%` }} /></span>
+  </span>;
+  const searchForm = key => <form className="report-search" onSubmit={event => { event.preventDefault(); onSearch(); }}>
+    <label>{t("Search records")}<input type="search" maxLength="160" value={searches[key]}
+      onChange={event => onSearchChange(key, event.target.value)} /></label>
+    <button className="small-action" type="submit" disabled={loading}>{t("Search")}</button>
+  </form>;
+  const printHighlights = [
+    ["Top faculty", report?.facultyBreakdown?.[0]?.name, report?.facultyBreakdown?.[0]?.repairs],
+    ["Top department", report?.departmentBreakdown?.[0]?.name, report?.departmentBreakdown?.[0]?.repairs],
+    ["Top student", report?.mostRepairedStudents?.[0]?.studentName, report?.mostRepairedStudents?.[0]?.repairCount],
+    ["Most repaired computer", report?.mostRepairedComputers?.[0]
+      ? `${report.mostRepairedComputers[0].computerType} ${report.mostRepairedComputers[0].brand} · ${report.mostRepairedComputers[0].studentName}`
+      : "", report?.mostRepairedComputers?.[0]?.repairCount],
+    ["Top technician", report?.technicianBreakdown?.[0]?.technician, report?.technicianBreakdown?.[0]?.total],
+    ["Most reported issue", report?.issueBreakdown?.[0]?.issue, report?.issueBreakdown?.[0]?.total]
+  ];
+  const breakdownTable = (title, rows, type, searchKey) => <section className="panel report-panel">
+    <div className="panel-heading"><h2>{t(title)}</h2></div>
+    <div className="report-ranking-controls">{searchForm(searchKey)}<small>{t("Showing up to 10 results. Search to find other records.")}</small></div>
+    <div className="table-scroll"><table>
+      <thead><tr>
+        <th>{t(type === "faculty" ? "Faculty" : "Department")}</th>
+        {type === "department" && <th>{t("Faculty")}</th>}
+        <th>{t("Students")}</th><th>{t("Student share")}</th>
+        <th>{t("Repairs in period")}</th><th>{t("Repair share")}</th>
+      </tr></thead>
+      <tbody>{(rows || []).map(row => <tr key={`${type}-${row.id}`}>
+        <td>{row.name}{!row.active && <small className="organization-state">{t("Inactive")}</small>}</td>
+        {type === "department" && <td>{row.facultyName}</td>}
+        <td>{row.students}</td><td>{share(row.students, report?.students || 0)}</td>
+        <td>{row.repairs}</td><td>{share(row.repairs, repairs?.total || 0)}</td>
+      </tr>)}
+      {(!rows || rows.length === 0) && <tr><td colSpan={type === "faculty" ? 5 : 6}>{t("No records to report.")}</td></tr>}</tbody>
+    </table></div>
+  </section>;
+
+  return <div className="reports-page">
+    <section className="panel report-filter-panel">
+      <div className="panel-heading"><h1>{t("Reports")}</h1>
+        {report && <div className="report-export-actions">
+          <button className="small-action" onClick={() => downloadReportCsv(report, { from, to, searches })}>{t("Export CSV")}</button>
+          <button className="small-action" title={t("Choose Save as PDF in the print dialog.")} onClick={() => window.print()}>{t("Print / Save PDF")}</button>
+        </div>}
+      </div>
+      <form className="report-filters" onSubmit={onSubmit}>
+        <label>{t("From date")}<input type="date" value={from} onChange={event => onFromChange(event.target.value)} /></label>
+        <label>{t("To date")}<input type="date" value={to} onChange={event => onToChange(event.target.value)} /></label>
+        <button className="primary-action small-action" type="submit" disabled={loading}>{t("Apply dates")}</button>
+      </form>
+      <p className="report-explainer">{t("Date filters apply to repair activity. Student, computer, faculty, department, and account totals show current records.")}</p>
+      <p className="report-service-note">{t("Repairs are free for customers; this report tracks service activity, not charges.")}</p>
+    </section>
+    {error && <div className="api-error" role="alert">{t(error)}<button onClick={onRetry}>{t("Retry")}</button></div>}
+    {loading && <div className="notice" role="status">{t("Loading reports…")}</div>}
+    {report && <>
+      <section className="report-stats" aria-label={t("Report totals")}>
+        {[
+          ["Repairs recorded", repairs.total],
+          ["Received", repairs.received],
+          ["In Progress", repairs.progress],
+          ["Completed", repairs.completed],
+          ["Unrepairable", repairs.unrepairable],
+          ["Students registered", report.students],
+          ["Computers tracked", report.computers],
+          ["Active faculties", report.faculties],
+          ["Active departments", report.departments],
+          ["Customer accounts", report.customerAccounts],
+          ["Active customer accounts", report.activeCustomerAccounts],
+          ["Students served", repairs.customersServed]
+        ].map(([label, value]) => <article key={label}><span>{t(label)}</span><strong>{value}</strong></article>)}
+      </section>
+      <p className="report-data-note">{t("Repair tickets missing a student or computer link")}: <strong>{repairs.unlinkedRepairTickets}</strong></p>
+      <section className="panel report-panel">
+        <div className="panel-heading"><h2>{t("Monthly repair trend")}</h2></div>
+        <p className="report-ranking-note">{t("Showing the latest 12 months in the selected date range. Statuses show the current repair state.")}</p>
+        <div className="table-scroll"><table>
+          <thead><tr>{["Month", "Total repairs", "Received", "In Progress", "Completed", "Unrepairable"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+          <tbody>{monthlyTrend.map(row => <tr key={row.month}>
+            <td>{row.month}</td>
+            <td><span className="report-trend-count">{row.total}</span><span className="report-trend-bar"><i style={{ width: `${row.total / maxMonthTotal * 100}%` }} /></span></td>
+            <td>{row.received}</td><td>{row.progress}</td><td>{row.completed}</td><td>{row.unrepairable}</td>
+          </tr>)}
+          {monthlyTrend.length === 0 && <tr><td colSpan="6">{t("No monthly repair activity in this period.")}</td></tr>}</tbody>
+        </table></div>
+      </section>
+      <div className="report-breakdowns">
+        {breakdownTable("Top 10 faculties by repairs", report.facultyBreakdown, "faculty", "faculty")}
+        {breakdownTable("Top 10 departments by repairs", report.departmentBreakdown, "department", "department")}
+      </div>
+      <section className="panel report-panel">
+        <div className="panel-heading"><h2>{t("Top 10 students by computer repairs")}</h2></div>
+        <div className="report-ranking-controls">{searchForm("student")}<small>{t("Showing up to 10 results. Search by student name or ID to find others.")}</small></div>
+        <div className="table-scroll"><table>
+          <thead><tr>{["Student", "Faculty", "Department", "Computers", "Repairs in period"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+          <tbody>{report.mostRepairedStudents.map(student => <tr key={student.id}>
+            <td>{student.studentName}</td><td>{student.faculty}</td><td>{student.department}</td>
+            <td>{student.computerCount}</td><td>{student.repairCount}</td>
+          </tr>)}
+          {report.mostRepairedStudents.length === 0 && <tr><td colSpan="5">{t("No repaired students in this period.")}</td></tr>}</tbody>
+        </table></div>
+      </section>
+      <div className="report-breakdowns">
+        <section className="panel report-panel">
+          <div className="panel-heading"><h2>{t("Top 10 technicians by repairs")}</h2></div>
+          <div className="report-ranking-controls">{searchForm("technician")}<small>{t("Showing up to 10 results. Search to find other records.")}</small></div>
+          <div className="table-scroll"><table>
+            <thead><tr>{["Technician", "Total repairs", "Completed", "Unrepairable"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+            <tbody>{report.technicianBreakdown.map(row => <tr key={row.technician}>
+              <td>{row.technician}</td><td>{row.total}</td><td>{row.completed}</td><td>{row.unrepairable}</td>
+            </tr>)}
+            {report.technicianBreakdown.length === 0 && <tr><td colSpan="4">{t("No technician activity in this period.")}</td></tr>}</tbody>
+          </table></div>
+        </section>
+        <section className="panel report-panel">
+          <div className="panel-heading"><h2>{t("Repair categories")}</h2></div>
+          <div className="table-scroll"><table>
+            <thead><tr><th>{t("Category")}</th><th>{t("Repairs in period")}</th><th>{t("Share")}</th></tr></thead>
+            <tbody>{report.repairCategories.map(row => <tr key={row.category}>
+              <td>{t(row.category)}</td><td>{row.total}</td><td>{share(row.total, repairs.total)}</td>
+            </tr>)}
+            {report.repairCategories.length === 0 && <tr><td colSpan="3">{t("No repair categories in this period.")}</td></tr>}</tbody>
+          </table></div>
+        </section>
+      </div>
+      <section className="panel report-panel">
+        <div className="panel-heading"><h2>{t("Top 10 reported issues")}</h2></div>
+        <div className="report-ranking-controls">{searchForm("issue")}<small>{t("Showing up to 10 results. Search to find other records.")}</small></div>
+        <div className="table-scroll"><table>
+          <thead><tr><th>{t("Issue summary")}</th><th>{t("Repairs in period")}</th></tr></thead>
+          <tbody>{report.issueBreakdown.map(row => <tr key={row.issue}>
+            <td>{row.issue}</td><td>{row.total}</td>
+          </tr>)}
+          {report.issueBreakdown.length === 0 && <tr><td colSpan="2">{t("No reported issues in this period.")}</td></tr>}</tbody>
+        </table></div>
+      </section>
+      <section className="panel report-panel">
+        <div className="panel-heading"><h2>{t("Open repair backlog")}</h2></div>
+        <div className="report-stats backlog-stats">
+          {[["Open repairs", report.backlog.total], ["Waiting over 7 days", report.backlog.over7Days], ["Waiting over 14 days", report.backlog.over14Days]].map(([label, value]) =>
+            <article key={label}><span>{t(label)}</span><strong>{value}</strong></article>)}
+        </div>
+        <p className="report-ranking-note">{t("Backlog counts include all currently open repairs, regardless of the selected date range.")}</p>
+        <div className="report-ranking-controls">{searchForm("backlog")}<small>{t("Showing the 10 oldest open repairs. Search ticket, student, computer, or technician.")}</small></div>
+        <div className="table-scroll"><table>
+          <thead><tr>{["Ticket #", "Student", "Computer", "Status", "Age (days)", "Technician"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+          <tbody>{report.backlog.oldestTickets.map(row => <tr key={row.id}>
+            <td>{row.ticket}</td><td>{row.student}</td><td>{row.computer}</td>
+            <td>{t(row.status)}</td><td>{row.ageDays}</td><td>{row.technician}</td>
+          </tr>)}
+          {report.backlog.oldestTickets.length === 0 && <tr><td colSpan="6">{t("No open repairs.")}</td></tr>}</tbody>
+        </table></div>
+      </section>
+      <section className="panel report-panel">
+        <div className="panel-heading"><h2>{t("Most repaired computers")}</h2></div>
+        <div className="report-ranking-controls">{searchForm("computer")}<small>{t("Showing up to 10 results. Search by computer type, brand, or student name.")}</small></div>
+        <div className="table-scroll"><table>
+          <thead><tr>{["Computer #", "Computer", "Student", "Faculty", "Department", "Repairs in period", "Last repair"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+          <tbody>{report.mostRepairedComputers.map(computer => <tr key={computer.id}>
+            <td>COMP-{String(computer.id).padStart(4, "0")}</td>
+            <td>{computer.computerType} · {computer.brand} · {computer.color}</td>
+            <td>{computer.studentName}</td><td>{computer.faculty}</td><td>{computer.department}</td>
+            <td>{computer.repairCount}</td>
+            <td>{computer.lastRepairAt ? new Date(computer.lastRepairAt).toLocaleDateString(locale) : "—"}</td>
+          </tr>)}
+          {report.mostRepairedComputers.length === 0 && <tr><td colSpan="7">{t("No repaired computers in this period.")}</td></tr>}</tbody>
+        </table></div>
+      </section>
+      <section className="report-print-sheet">
+        <header className="report-print-heading">
+          <div><strong>Caawiye Room</strong><span>SNU Computer Repair</span></div>
+          <small>{t("Administrator summary")}</small>
+        </header>
+        <h1>{t("Reports")}</h1>
+        <p>{t("Report period")}: {from || t("All dates")} – {to || t("Today")}</p>
+        <p>{t("Generated")}: {new Date().toLocaleDateString(locale)}</p>
+        <section className="report-print-stats" aria-label={t("Report totals")}>
+          {[
+            ["Total repairs", repairs.total],
+            ["Received", repairs.received],
+            ["In Progress", repairs.progress],
+            ["Completed", repairs.completed],
+            ["Unrepairable", repairs.unrepairable],
+            ["Students served", repairs.customersServed],
+            ["Registered students", report.students],
+            ["Registered computers", report.computers],
+            ["Active faculties", report.faculties],
+            ["Active departments", report.departments],
+            ["Customer accounts", report.customerAccounts],
+            ["Active customer accounts", report.activeCustomerAccounts]
+          ].map(([label, value]) => <article key={label}><span>{t(label)}</span><strong>{value}</strong></article>)}
+        </section>
+        <h2>{t("Top activity")}</h2>
+        <div className="report-print-highlights">
+          {printHighlights.map(([label, name, count]) => <article key={label}>
+            <span>{t(label)}</span>
+            <strong>{name || "—"}</strong>
+            {name && <small>{count} {t("repairs")}</small>}
+          </article>)}
+        </div>
+        <div className="report-print-backlog">
+          <strong>{t("Current backlog")}:</strong>
+          {" "}{report.backlog.total} {t("Open repairs")} · {report.backlog.over7Days} {t("Waiting over 7 days")} · {report.backlog.over14Days} {t("Waiting over 14 days")}
+        </div>
+        <p className="report-print-note">{t("Repairs are free for customers; this report tracks service activity, not charges.")}</p>
+        <p className="report-print-note">{t("Date filters apply to repair activity. Student, computer, faculty, department, and account totals show current records.")}</p>
+      </section>
+    </>}
+  </div>;
+}
+
 const navigation = [
   ["dashboard", "Dashboard"], ["repairs", "Repairs"], ["students", "Students"],
   ["computers", "Computers"], ["faculties", "Faculties & Departments"], ["users", "Users"],
@@ -146,6 +369,15 @@ function App() {
   const [otherAccessoryDetails, setOtherAccessoryDetails] = useState("");
   const [repairs, setRepairs] = useState([]);
   const [dashboardSummary, setDashboardSummary] = useState(null);
+  const [report, setReport] = useState(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState("");
+  const [reportFrom, setReportFrom] = useState("");
+  const [reportTo, setReportTo] = useState("");
+  const [reportSearches, setReportSearches] = useState({
+    faculty: "", department: "", student: "", computer: "",
+    technician: "", issue: "", backlog: ""
+  });
   const [dashboardError, setDashboardError] = useState("");
   const [repairsLoading, setRepairsLoading] = useState(true);
   const [repairsError, setRepairsError] = useState("");
@@ -222,6 +454,22 @@ function App() {
       setDashboardError(error.message);
     }
   }, []);
+
+  const loadReports = useCallback(async () => {
+    setReportLoading(true);
+    setReportError("");
+    try {
+      setReport(await getReports({
+        from: reportFrom,
+        to: reportTo,
+        ...reportSearches
+      }));
+    } catch (error) {
+      setReportError(error.message);
+    } finally {
+      setReportLoading(false);
+    }
+  }, [reportFrom, reportSearches, reportTo]);
 
   useEffect(() => {
     let active = true;
@@ -359,6 +607,7 @@ function App() {
       setAuthState({ authenticated: false, setupRequired: false, user: null });
       setRepairs([]);
       setDashboardSummary(null);
+      setReport(null);
       setUsers([]);
       setTrackingResult(null);
       setTrackingError("");
@@ -826,7 +1075,7 @@ function App() {
   const navigationByRole = {
     admin: navigation,
     technician: navigation.filter(([key]) => ["dashboard", "repairs", "computers"].includes(key)),
-    viewer: navigation.filter(([key]) => ["dashboard", "repairs", "reports"].includes(key))
+    viewer: navigation.filter(([key]) => ["dashboard", "repairs"].includes(key))
   };
   const visibleNavigation = user ? navigationByRole[user.role] || [] : [];
   const filteredRows = page === "Students" || page === "Computers"
@@ -883,7 +1132,7 @@ function App() {
       void loadRepairs();
       void loadDashboard();
     }
-    if (target === "Reports") void loadDashboard();
+    if (target === "Reports" && user?.role === "admin") void loadReports();
     if (target === "Users" && user?.role === "admin") void loadUsers();
     if (target === "Faculties & Departments" && user?.role === "admin") void loadFaculties();
     if (target === "Students" && canManageInstitutions) {
@@ -1041,7 +1290,22 @@ function App() {
               </tr>)}{recentComputers.length === 0 && !institutionLoading && <tr><td colSpan="5">{t("No computers have been registered.")}</td></tr>}</tbody>
             </table></div>
           </section>
-        </> : page === "Faculties & Departments" ? <section className="panel listing-panel">
+        </> : page === "Reports" && user?.role === "admin" ? <ReportsSection
+          report={report}
+          loading={reportLoading}
+          error={reportError}
+          from={reportFrom}
+          to={reportTo}
+          searches={reportSearches}
+          onFromChange={setReportFrom}
+          onToChange={setReportTo}
+          onSearchChange={(key, value) => setReportSearches(current => ({ ...current, [key]: value }))}
+          onSubmit={event => { event.preventDefault(); void loadReports(); }}
+          onSearch={loadReports}
+          onRetry={loadReports}
+          t={t}
+          locale={locale}
+        /> : page === "Faculties & Departments" ? <section className="panel listing-panel">
           <div className="panel-heading"><h1>{t("Faculties & Departments")}</h1>
             <button className="primary-action small-action" onClick={() => openAction("Add Faculty")}><Icon name="plus" />{t("Add faculty")}</button>
           </div>

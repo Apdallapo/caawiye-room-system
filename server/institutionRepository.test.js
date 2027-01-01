@@ -107,6 +107,117 @@ test("repair student searches match names, student IDs, and phone numbers with b
   assert.equal(phoneSearch[0].department, "Computer Science");
 });
 
+test("reports rank ten organizations, students, and computers and search beyond the visible rankings", t => {
+  const database = new Database(":memory:");
+  t.after(() => database.close());
+  const institution = createInstitutionRepository(database);
+  const repairs = createRepairRepository(database, []);
+  const faculty = institution.createFaculty({ name: "Reports Faculty" });
+  const department = institution.createDepartment({ facultyId: faculty.id, name: "Reports Department" });
+  const createStudentComputer = (index, fullName, studentId, brand) => {
+    const student = institution.createStudent({
+      studentId,
+      fullName,
+      facultyId: faculty.id,
+      departmentId: department.id,
+      phone: `+252 61 555 ${String(index).padStart(4, "0")}`,
+      semester: "Semester 1"
+    });
+    const computer = institution.createComputer({
+      studentId: student.id,
+      computerType: "Laptop",
+      brand,
+      color: "Black"
+    });
+    return { student, computer };
+  };
+  const createRepair = ({ student, computer }) => repairs.createFromRecords({
+    studentRecordId: student.id,
+    computerRecordId: computer.id,
+    category: "Hardware",
+    issue: "Report ranking test",
+    description: "Test-only repair."
+  });
+
+  const primary = createStudentComputer(1, "Primary Reports Student", "REPORT-PRIMARY", "Dell");
+  const createdRepairs = [createRepair(primary), createRepair(primary)];
+  for (let index = 0; index < 10; index++) {
+    const suffix = String(index).padStart(2, "0");
+    createdRepairs.push(createRepair(createStudentComputer(
+      index + 2,
+      `ZZZ Reports Student ${suffix}`,
+      `REPORT-HIDDEN-${suffix}`,
+      `Hidden Brand ${suffix}`
+    )));
+    const extraFaculty = institution.createFaculty({ name: `ZZZ Faculty ${suffix}` });
+    institution.createDepartment({ facultyId: extraFaculty.id, name: `ZZZ Faculty Department ${suffix}` });
+    institution.createDepartment({ facultyId: faculty.id, name: `ZZZ Department ${suffix}` });
+  }
+  const now = new Date();
+  const updateRepair = database.prepare("UPDATE repair_tickets SET received_at = ?, status = ? WHERE ticket = ?");
+  createdRepairs.forEach((repair, index) => {
+    const ageDays = index === 0 || index === 3 ? 30 : index === 1 ? 10 : index === 2 ? 20 : 1;
+    const receivedAt = new Date(now.getTime() - ageDays * 86400000).toISOString();
+    const status = index === 0 ? "Completed" : index === 1 ? "In Progress" : index === 3 ? "Unrepairable" : "Received";
+    updateRepair.run(receivedAt, status, repair.ticket);
+  });
+
+  const report = institution.getReportData({
+    from: null, until: null,
+    facultySearch: null, departmentSearch: null, studentSearch: null, computerSearch: null
+  });
+  assert.equal(report.facultyBreakdown.length, 10);
+  assert.equal(report.facultyBreakdown[0].name, "Reports Faculty");
+  assert.equal(report.facultyBreakdown.some(row => row.name === "ZZZ Faculty 09"), false);
+  assert.equal(report.departmentBreakdown.length, 10);
+  assert.equal(report.departmentBreakdown.some(row => row.name === "ZZZ Department 09"), false);
+  assert.equal(report.mostRepairedStudents.length, 10);
+  assert.equal(report.mostRepairedStudents[0].studentName, "Primary Reports Student");
+  assert.equal(report.mostRepairedStudents.some(row => row.studentName === "ZZZ Reports Student 09"), false);
+  assert.equal(report.mostRepairedComputers.length, 10);
+  const hiddenComputerBrand = Array.from({ length: 10 }, (_, index) =>
+    `Hidden Brand ${String(index).padStart(2, "0")}`
+  ).find(brand => !report.mostRepairedComputers.some(row => row.brand === brand));
+  assert.ok(hiddenComputerBrand);
+  assert.equal(report.repairs.total, 12);
+  assert.equal(report.repairs.completed, 1);
+  assert.equal(report.repairs.progress, 1);
+  assert.equal(report.repairs.unrepairable, 1);
+  assert.equal(report.monthlyRepairTrend.reduce((sum, row) => sum + row.total, 0), 12);
+  assert.ok(report.monthlyRepairTrend.length <= 12);
+  assert.equal(report.repairCategories[0].category, "Hardware");
+  assert.equal(report.repairCategories[0].total, 12);
+  assert.equal(report.technicianBreakdown[0].technician, "Unassigned");
+  assert.equal(report.technicianBreakdown[0].total, 12);
+  assert.equal(report.issueBreakdown[0].issue, "Report ranking test");
+  assert.equal(report.issueBreakdown[0].total, 12);
+  assert.equal(report.backlog.total, 10);
+  assert.equal(report.backlog.over7Days, 2);
+  assert.equal(report.backlog.over14Days, 1);
+  assert.ok(report.backlog.oldestTickets[0].ageDays >= 20);
+
+  const searched = institution.getReportData({
+    from: null, until: null,
+    facultySearch: "ZZZ Faculty 09",
+    departmentSearch: "ZZZ Department 09",
+    studentSearch: "REPORT-HIDDEN-09",
+    computerSearch: hiddenComputerBrand,
+    technicianSearch: null, issueSearch: null, backlogSearch: "No matching repair"
+  });
+  assert.equal(searched.facultyBreakdown[0].name, "ZZZ Faculty 09");
+  assert.equal(searched.departmentBreakdown[0].name, "ZZZ Department 09");
+  assert.equal(searched.mostRepairedStudents[0].studentName, "ZZZ Reports Student 09");
+  assert.equal(searched.mostRepairedComputers[0].brand, hiddenComputerBrand);
+  assert.equal(searched.backlog.oldestTickets.length, 0);
+  const backlogSearch = institution.getReportData({
+    from: null, until: null,
+    facultySearch: null, departmentSearch: null, studentSearch: null, computerSearch: null,
+    technicianSearch: null, issueSearch: null, backlogSearch: "Primary Reports Student"
+  });
+  assert.equal(backlogSearch.backlog.oldestTickets.length, 1);
+  assert.equal(backlogSearch.backlog.oldestTickets[0].student, "Primary Reports Student");
+});
+
 test("deletion blocks linked records and succeeds after dependencies are removed", t => {
   const database = new Database(":memory:");
   t.after(() => database.close());

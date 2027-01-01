@@ -694,6 +694,118 @@ test("computer registration creates linked students and dashboard totals match f
   assert.equal(studentsAfterRollback.some(student => student.studentId === "SNU-ROLLBACK"), false);
 });
 
+test("admin reports summarize linked records, honor date filters, and reject non-admin access", async t => {
+  const base = await startTestServer(t, { seedRepairs: false });
+  const setup = await request(base, "/auth/setup", {
+    method: "POST",
+    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+  });
+  const adminCookie = sessionCookie(setup);
+  assert.equal((await request(base, "/reports")).status, 401);
+
+  const faculty = await request(base, "/faculties", {
+    method: "POST", cookie: adminCookie, body: { name: "Reports Faculty" }
+  }).then(response => response.json());
+  const department = await request(base, "/departments", {
+    method: "POST", cookie: adminCookie,
+    body: { facultyId: faculty.id, name: "Reports Department" }
+  }).then(response => response.json());
+  const student = await request(base, "/students", {
+    method: "POST",
+    cookie: adminCookie,
+    body: {
+      studentId: "REPORTS-1",
+      fullName: "Reports Student",
+      facultyId: faculty.id,
+      departmentId: department.id,
+      phone: "+252 61 555 0011",
+      semester: "Semester 1"
+    }
+  }).then(response => response.json());
+  const computers = [];
+  for (let index = 0; index < 2; index++) {
+    computers.push(await request(base, "/computers", {
+      method: "POST",
+      cookie: adminCookie,
+      body: { studentId: student.id, computerType: "Laptop", brand: "Dell", color: "Black" }
+    }).then(response => response.json()));
+  }
+  for (const computer of [computers[0], computers[0], computers[1]]) {
+    const repair = await request(base, "/repairs", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        studentRecordId: student.id,
+        computerRecordId: computer.id,
+        category: "Hardware",
+        issue: "Report test issue",
+        description: "Test report aggregation."
+      }
+    });
+    assert.equal(repair.status, 201);
+  }
+  const customer = await request(base, "/customer-accounts", {
+    method: "POST",
+    cookie: adminCookie,
+    body: { username: "reports-customer", studentRecordId: student.id, password: "1234" }
+  });
+  assert.equal(customer.status, 201);
+
+  const reportResponse = await request(base, "/reports", { cookie: adminCookie });
+  assert.equal(reportResponse.status, 200);
+  const report = await reportResponse.json();
+  assert.equal(report.repairs.total, 3);
+  assert.equal(report.repairs.received, 3);
+  assert.equal(report.students, 1);
+  assert.equal(report.computers, 2);
+  assert.equal(report.customerAccounts, 1);
+  assert.equal(report.activeCustomerAccounts, 1);
+  assert.equal(report.repairs.customersServed, 1);
+  assert.equal(report.facultyBreakdown[0].students, 1);
+  assert.equal(report.facultyBreakdown[0].repairs, 3);
+  assert.equal(report.departmentBreakdown[0].facultyName, "Reports Faculty");
+  assert.equal(report.mostRepairedComputers[0].id, computers[0].id);
+  assert.equal(report.mostRepairedComputers[0].repairCount, 2);
+  assert.equal(report.monthlyRepairTrend.reduce((sum, row) => sum + row.total, 0), 3);
+  assert.equal(report.repairCategories[0].total, 3);
+  assert.equal(report.technicianBreakdown[0].technician, "Unassigned");
+  assert.equal(report.technicianBreakdown[0].total, 3);
+  assert.equal(report.issueBreakdown[0].total, 3);
+  assert.equal(report.backlog.total, 3);
+  const searchResults = await request(base,
+    "/reports?faculty=Reports%20Faculty&department=Reports%20Department&student=REPORTS-1&computer=Dell&technician=Unassigned&issue=Report%20test&backlog=Reports%20Student",
+    { cookie: adminCookie }).then(response => response.json());
+  assert.equal(searchResults.facultyBreakdown[0].name, "Reports Faculty");
+  assert.equal(searchResults.departmentBreakdown[0].name, "Reports Department");
+  assert.equal(searchResults.mostRepairedStudents[0].studentName, "Reports Student");
+  assert.equal(searchResults.mostRepairedComputers[0].brand, "Dell");
+  assert.equal(searchResults.technicianBreakdown[0].technician, "Unassigned");
+  assert.equal(searchResults.issueBreakdown[0].issue, "Report test issue");
+  assert.equal(searchResults.backlog.oldestTickets.length, 3);
+  assert.equal((await request(base, `/reports?student=${"x".repeat(161)}`, { cookie: adminCookie })).status, 400);
+
+  const noRepairs = await request(base, "/reports?from=2000-01-01&to=2000-01-31", {
+    cookie: adminCookie
+  }).then(response => response.json());
+  assert.equal(noRepairs.repairs.total, 0);
+  assert.equal(noRepairs.repairs.customersServed, 0);
+  assert.deepEqual(noRepairs.mostRepairedComputers, []);
+  assert.equal((await request(base, "/reports?from=not-a-date", { cookie: adminCookie })).status, 400);
+  assert.equal((await request(base, "/reports?from=2026-02-02&to=2026-02-01", { cookie: adminCookie })).status, 400);
+
+  const viewerResponse = await request(base, "/users", {
+    method: "POST",
+    cookie: adminCookie,
+    body: { name: "Report Viewer", email: "reports-viewer@example.test", password: "viewer-password-1234", role: "viewer" }
+  });
+  const viewer = await viewerResponse.json();
+  const viewerLogin = await request(base, "/auth/login", {
+    method: "POST",
+    body: { email: viewer.email, password: "viewer-password-1234" }
+  });
+  assert.equal((await request(base, "/reports", { cookie: sessionCookie(viewerLogin) })).status, 403);
+});
+
 test("institution records persist, validate relationships, and enforce role access", async t => {
   const base = await startTestServer(t);
   const setup = await request(base, "/auth/setup", {

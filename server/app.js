@@ -52,6 +52,54 @@ function validateJsonObject(request) {
   }
 }
 
+function reportDate(value, field) {
+  if (value === undefined || value === "") return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const error = new Error(`${field} must be a valid date in YYYY-MM-DD format.`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+    const error = new Error(`${field} must be a valid date in YYYY-MM-DD format.`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return parsed;
+}
+
+function reportDateRange(query) {
+  const from = reportDate(query.from, "From date");
+  const to = reportDate(query.to, "To date");
+  if (from && to && from > to) {
+    const error = new Error("From date must be on or before to date.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (to) to.setUTCDate(to.getUTCDate() + 1);
+  return {
+    from: from?.toISOString() || null,
+    until: to?.toISOString() || null,
+    facultySearch: reportSearch(query.faculty, "Faculty search"),
+    departmentSearch: reportSearch(query.department, "Department search"),
+    studentSearch: reportSearch(query.student, "Student search"),
+    computerSearch: reportSearch(query.computer, "Computer search"),
+    technicianSearch: reportSearch(query.technician, "Technician search"),
+    issueSearch: reportSearch(query.issue, "Issue search"),
+    backlogSearch: reportSearch(query.backlog, "Backlog search")
+  };
+}
+
+function reportSearch(value, field) {
+  if (value === undefined || value === "") return null;
+  if (typeof value !== "string" || value.trim().length > 160) {
+    const error = new Error(`${field} must be 160 characters or fewer.`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return value.trim() || null;
+}
+
 export function createApp(database, {
   sessionSecret,
   secureCookies = false,
@@ -165,6 +213,10 @@ export function createApp(database, {
           id, studentName: null, computerType, brand, color
         }))
     });
+  });
+
+  app.get("/api/reports", authenticated, requireRoles("admin"), async (request, response) => {
+    response.json(await institution.getReportData(reportDateRange(request.query)));
   });
 
   app.get("/api/auth/session", async (request, response) => {

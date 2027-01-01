@@ -291,6 +291,172 @@ export function createInstitutionRepository(database) {
     return { students, computers, faculties, departments };
   }
 
+  function getReportData({
+    from, until, facultySearch, departmentSearch, studentSearch, computerSearch,
+    technicianSearch, issueSearch, backlogSearch
+  }) {
+    const repairs = database.prepare(`
+      SELECT COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN status = 'Received' THEN 1 ELSE 0 END), 0) AS received,
+        COALESCE(SUM(CASE WHEN status = 'In Progress' THEN 1 ELSE 0 END), 0) AS progress,
+        COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed,
+        COALESCE(SUM(CASE WHEN status = 'Unrepairable' THEN 1 ELSE 0 END), 0) AS unrepairable,
+        COUNT(DISTINCT student_record_id) AS customersServed,
+        COALESCE(SUM(CASE WHEN student_record_id IS NULL OR computer_record_id IS NULL THEN 1 ELSE 0 END), 0) AS unlinkedRepairTickets
+      FROM repair_tickets
+      WHERE (? IS NULL OR received_at >= ?) AND (? IS NULL OR received_at < ?)
+    `).get(from, from, until, until);
+    const institutions = getSummary();
+    const customerAccounts = database.prepare(`
+      SELECT COUNT(*) AS registered,
+        COALESCE(SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END), 0) AS active
+      FROM customer_accounts
+    `).get();
+    const facultyBreakdown = database.prepare(`
+      SELECT f.id, f.name, f.active,
+        COUNT(DISTINCT s.id) AS students,
+        COUNT(DISTINCT r.id) AS repairs
+      FROM faculties f
+      LEFT JOIN students s ON s.faculty_id = f.id
+      LEFT JOIN repair_tickets r ON r.student_record_id = s.id
+        AND (? IS NULL OR r.received_at >= ?) AND (? IS NULL OR r.received_at < ?)
+      WHERE (? IS NULL OR instr(lower(f.name), lower(?)) > 0)
+      GROUP BY f.id, f.name, f.active
+      ORDER BY repairs DESC, students DESC, f.name COLLATE NOCASE, f.id
+      LIMIT 10
+    `).all(from, from, until, until, facultySearch, facultySearch).map(row => ({ ...row, active: Boolean(row.active) }));
+    const departmentBreakdown = database.prepare(`
+      SELECT d.id, d.name, d.active, f.name AS facultyName,
+        COUNT(DISTINCT s.id) AS students,
+        COUNT(DISTINCT r.id) AS repairs
+      FROM departments d
+      JOIN faculties f ON f.id = d.faculty_id
+      LEFT JOIN students s ON s.department_id = d.id
+      LEFT JOIN repair_tickets r ON r.student_record_id = s.id
+        AND (? IS NULL OR r.received_at >= ?) AND (? IS NULL OR r.received_at < ?)
+      WHERE (? IS NULL OR instr(lower(d.name), lower(?)) > 0 OR instr(lower(f.name), lower(?)) > 0)
+      GROUP BY d.id, d.name, d.active, f.name
+      ORDER BY repairs DESC, students DESC, f.name COLLATE NOCASE, d.name COLLATE NOCASE, d.id
+      LIMIT 10
+    `).all(from, from, until, until, departmentSearch, departmentSearch, departmentSearch)
+      .map(row => ({ ...row, active: Boolean(row.active) }));
+    const mostRepairedStudents = database.prepare(`
+      SELECT s.id, s.full_name AS studentName, f.name AS faculty, d.name AS department,
+        COUNT(DISTINCT r.id) AS repairCount, COUNT(DISTINCT c.id) AS computerCount
+      FROM students s
+      JOIN faculties f ON f.id = s.faculty_id
+      JOIN departments d ON d.id = s.department_id
+      JOIN repair_tickets r ON r.student_record_id = s.id
+        AND (? IS NULL OR r.received_at >= ?) AND (? IS NULL OR r.received_at < ?)
+      LEFT JOIN computers c ON c.student_id = s.id
+      WHERE (? IS NULL OR instr(lower(s.full_name), lower(?)) > 0 OR instr(lower(s.student_id), lower(?)) > 0)
+      GROUP BY s.id, s.full_name, f.name, d.name
+      ORDER BY repairCount DESC, computerCount DESC, s.full_name COLLATE NOCASE, s.id
+      LIMIT 10
+    `).all(from, from, until, until, studentSearch, studentSearch, studentSearch);
+    const mostRepairedComputers = database.prepare(`
+      SELECT c.id, c.computer_type AS computerType, c.brand, c.color,
+        s.full_name AS studentName, f.name AS faculty, d.name AS department,
+        COUNT(r.id) AS repairCount, MAX(r.received_at) AS lastRepairAt
+      FROM computers c
+      JOIN students s ON s.id = c.student_id
+      JOIN faculties f ON f.id = s.faculty_id
+      JOIN departments d ON d.id = s.department_id
+      JOIN repair_tickets r ON r.computer_record_id = c.id
+      WHERE (? IS NULL OR r.received_at >= ?) AND (? IS NULL OR r.received_at < ?)
+        AND (? IS NULL OR instr(lower(c.computer_type), lower(?)) > 0
+          OR instr(lower(c.brand), lower(?)) > 0 OR instr(lower(s.full_name), lower(?)) > 0)
+      GROUP BY c.id, c.computer_type, c.brand, c.color, s.full_name, f.name, d.name
+      ORDER BY repairCount DESC, lastRepairAt DESC, c.id
+      LIMIT 10
+    `).all(from, from, until, until, computerSearch, computerSearch, computerSearch, computerSearch);
+    const monthlyRepairTrend = database.prepare(`
+      SELECT substr(received_at, 1, 7) AS month, COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN status = 'Received' THEN 1 ELSE 0 END), 0) AS received,
+        COALESCE(SUM(CASE WHEN status = 'In Progress' THEN 1 ELSE 0 END), 0) AS progress,
+        COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed,
+        COALESCE(SUM(CASE WHEN status = 'Unrepairable' THEN 1 ELSE 0 END), 0) AS unrepairable
+      FROM repair_tickets
+      WHERE (? IS NULL OR received_at >= ?) AND (? IS NULL OR received_at < ?)
+      GROUP BY substr(received_at, 1, 7)
+      ORDER BY month DESC
+      LIMIT 12
+    `).all(from, from, until, until).reverse();
+    const repairCategories = database.prepare(`
+      SELECT category, COUNT(*) AS total
+      FROM repair_tickets
+      WHERE (? IS NULL OR received_at >= ?) AND (? IS NULL OR received_at < ?)
+      GROUP BY category
+      ORDER BY total DESC, category
+    `).all(from, from, until, until);
+    const technicianBreakdown = database.prepare(`
+      SELECT COALESCE(u.name, NULLIF(TRIM(r.technician), ''), 'Unassigned') AS technician,
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN r.status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed,
+        COALESCE(SUM(CASE WHEN r.status = 'Unrepairable' THEN 1 ELSE 0 END), 0) AS unrepairable
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      WHERE (? IS NULL OR r.received_at >= ?) AND (? IS NULL OR r.received_at < ?)
+        AND (? IS NULL OR instr(lower(COALESCE(u.name, r.technician, '')), lower(?)) > 0)
+      GROUP BY COALESCE(u.id, 0), COALESCE(u.name, NULLIF(TRIM(r.technician), ''), 'Unassigned')
+      ORDER BY total DESC, technician COLLATE NOCASE
+      LIMIT 10
+    `).all(from, from, until, until, technicianSearch, technicianSearch);
+    const issueBreakdown = database.prepare(`
+      SELECT MIN(issue) AS issue, COUNT(*) AS total
+      FROM repair_tickets
+      WHERE (? IS NULL OR received_at >= ?) AND (? IS NULL OR received_at < ?)
+        AND (? IS NULL OR instr(lower(issue), lower(?)) > 0)
+      GROUP BY lower(trim(issue))
+      ORDER BY total DESC, lower(trim(issue))
+      LIMIT 10
+    `).all(from, from, until, until, issueSearch, issueSearch);
+    const now = new Date().toISOString();
+    const backlogCounts = database.prepare(`
+      SELECT COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN julianday(?) - julianday(received_at) > 7 THEN 1 ELSE 0 END), 0) AS over7Days,
+        COALESCE(SUM(CASE WHEN julianday(?) - julianday(received_at) > 14 THEN 1 ELSE 0 END), 0) AS over14Days
+      FROM repair_tickets
+      WHERE status IN ('Received', 'In Progress')
+    `).get(now, now);
+    const backlogTickets = database.prepare(`
+      SELECT r.id, r.ticket, r.student, r.computer, r.status, r.received_at AS receivedAt,
+        COALESCE(u.name, NULLIF(TRIM(r.technician), ''), 'Unassigned') AS technician,
+        MAX(0, CAST(julianday(?) - julianday(r.received_at) AS INTEGER)) AS ageDays
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      WHERE r.status IN ('Received', 'In Progress')
+        AND (? IS NULL OR instr(lower(r.ticket), lower(?)) > 0
+          OR instr(lower(r.student), lower(?)) > 0
+          OR instr(lower(r.computer), lower(?)) > 0
+          OR instr(lower(COALESCE(u.name, r.technician, '')), lower(?)) > 0)
+      ORDER BY r.received_at, r.id
+      LIMIT 10
+    `).all(now, backlogSearch, backlogSearch, backlogSearch, backlogSearch, backlogSearch);
+    return {
+      ...institutions,
+      repairs,
+      customerAccounts: customerAccounts.registered,
+      activeCustomerAccounts: customerAccounts.active,
+      facultyBreakdown,
+      departmentBreakdown,
+      mostRepairedStudents,
+      mostRepairedComputers,
+      monthlyRepairTrend,
+      repairCategories,
+      technicianBreakdown,
+      issueBreakdown,
+      backlog: {
+        total: backlogCounts.total,
+        over7Days: backlogCounts.over7Days,
+        over14Days: backlogCounts.over14Days,
+        underOrEqual7Days: backlogCounts.total - backlogCounts.over7Days,
+        between7And14Days: backlogCounts.over7Days - backlogCounts.over14Days,
+        oldestTickets: backlogTickets
+      }
+    };
+  }
+
   function listRecentComputers(limit = 4) {
     const boundedLimit = Math.min(Math.max(Number(limit) || 4, 1), 100);
     return database.prepare(`
@@ -507,6 +673,7 @@ export function createInstitutionRepository(database) {
   return {
     listFaculties,
     getSummary,
+    getReportData,
     listRecentComputers,
     createFaculty,
     updateFaculty,

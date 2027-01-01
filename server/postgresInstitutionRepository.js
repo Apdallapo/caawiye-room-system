@@ -77,6 +77,194 @@ export function createPostgresInstitutionRepository(database) {
     return rows[0];
   }
 
+  async function getReportData({
+    from, until, facultySearch, departmentSearch, studentSearch, computerSearch,
+    technicianSearch, issueSearch, backlogSearch
+  }) {
+    const now = new Date().toISOString();
+    const [
+      repairResult, institutionSummary, customerResult, facultyResult, departmentResult, studentResult,
+      computerResult, monthResult, categoryResult, technicianResult, issueResult, backlogResult, backlogTicketsResult
+    ] = await Promise.all([
+      database.query(`
+        SELECT COUNT(*)::integer AS total,
+          COUNT(*) FILTER (WHERE status = 'Received')::integer AS received,
+          COUNT(*) FILTER (WHERE status = 'In Progress')::integer AS progress,
+          COUNT(*) FILTER (WHERE status = 'Completed')::integer AS completed,
+          COUNT(*) FILTER (WHERE status = 'Unrepairable')::integer AS unrepairable,
+          COUNT(DISTINCT student_record_id)::integer AS "customersServed",
+          COUNT(*) FILTER (WHERE student_record_id IS NULL OR computer_record_id IS NULL)::integer AS "unlinkedRepairTickets"
+        FROM repair_tickets
+        WHERE ($1::text IS NULL OR received_at >= $1::text)
+          AND ($2::text IS NULL OR received_at < $2::text)
+      `, [from, until]),
+      getSummary(),
+      database.query(`
+        SELECT COUNT(*)::integer AS registered,
+          COUNT(*) FILTER (WHERE active = TRUE)::integer AS active
+        FROM customer_accounts
+      `),
+      database.query(`
+        SELECT f.id, f.name, f.active,
+          COUNT(DISTINCT s.id)::integer AS students,
+          COUNT(DISTINCT r.id)::integer AS repairs
+        FROM faculties f
+        LEFT JOIN students s ON s.faculty_id = f.id
+        LEFT JOIN repair_tickets r ON r.student_record_id = s.id
+          AND ($1::text IS NULL OR r.received_at >= $1::text)
+          AND ($2::text IS NULL OR r.received_at < $2::text)
+        WHERE ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(f.name)) > 0)
+        GROUP BY f.id, f.name, f.active
+        ORDER BY repairs DESC, students DESC, f.name, f.id
+        LIMIT 10
+      `, [from, until, facultySearch]),
+      database.query(`
+        SELECT d.id, d.name, d.active, f.name AS "facultyName",
+          COUNT(DISTINCT s.id)::integer AS students,
+          COUNT(DISTINCT r.id)::integer AS repairs
+        FROM departments d
+        JOIN faculties f ON f.id = d.faculty_id
+        LEFT JOIN students s ON s.department_id = d.id
+        LEFT JOIN repair_tickets r ON r.student_record_id = s.id
+          AND ($1::text IS NULL OR r.received_at >= $1::text)
+          AND ($2::text IS NULL OR r.received_at < $2::text)
+        WHERE ($3::text IS NULL
+          OR POSITION(LOWER($3::text) IN LOWER(d.name)) > 0
+          OR POSITION(LOWER($3::text) IN LOWER(f.name)) > 0)
+        GROUP BY d.id, d.name, d.active, f.name
+        ORDER BY repairs DESC, students DESC, f.name, d.name, d.id
+        LIMIT 10
+      `, [from, until, departmentSearch]),
+      database.query(`
+        SELECT s.id, s.full_name AS "studentName", f.name AS faculty, d.name AS department,
+          COUNT(DISTINCT r.id)::integer AS "repairCount",
+          COUNT(DISTINCT c.id)::integer AS "computerCount"
+        FROM students s
+        JOIN faculties f ON f.id = s.faculty_id
+        JOIN departments d ON d.id = s.department_id
+        JOIN repair_tickets r ON r.student_record_id = s.id
+          AND ($1::text IS NULL OR r.received_at >= $1::text)
+          AND ($2::text IS NULL OR r.received_at < $2::text)
+        LEFT JOIN computers c ON c.student_id = s.id
+        WHERE ($3::text IS NULL
+          OR POSITION(LOWER($3::text) IN LOWER(s.full_name)) > 0
+          OR POSITION(LOWER($3::text) IN LOWER(s.student_id)) > 0)
+        GROUP BY s.id, s.full_name, f.name, d.name
+        ORDER BY COUNT(DISTINCT r.id) DESC, COUNT(DISTINCT c.id) DESC, s.full_name, s.id
+        LIMIT 10
+      `, [from, until, studentSearch]),
+      database.query(`
+        SELECT c.id, c.computer_type AS "computerType", c.brand, c.color,
+          s.full_name AS "studentName", f.name AS faculty, d.name AS department,
+          COUNT(r.id)::integer AS "repairCount", MAX(r.received_at) AS "lastRepairAt"
+        FROM computers c
+        JOIN students s ON s.id = c.student_id
+        JOIN faculties f ON f.id = s.faculty_id
+        JOIN departments d ON d.id = s.department_id
+        JOIN repair_tickets r ON r.computer_record_id = c.id
+        WHERE ($1::text IS NULL OR r.received_at >= $1::text)
+          AND ($2::text IS NULL OR r.received_at < $2::text)
+          AND ($3::text IS NULL
+            OR POSITION(LOWER($3::text) IN LOWER(c.computer_type)) > 0
+            OR POSITION(LOWER($3::text) IN LOWER(c.brand)) > 0
+            OR POSITION(LOWER($3::text) IN LOWER(s.full_name)) > 0)
+        GROUP BY c.id, c.computer_type, c.brand, c.color, s.full_name, f.name, d.name
+        ORDER BY COUNT(r.id) DESC, MAX(r.received_at) DESC, c.id
+        LIMIT 10
+      `, [from, until, computerSearch]),
+      database.query(`
+        SELECT LEFT(received_at, 7) AS month, COUNT(*)::integer AS total,
+          COUNT(*) FILTER (WHERE status = 'Received')::integer AS received,
+          COUNT(*) FILTER (WHERE status = 'In Progress')::integer AS progress,
+          COUNT(*) FILTER (WHERE status = 'Completed')::integer AS completed,
+          COUNT(*) FILTER (WHERE status = 'Unrepairable')::integer AS unrepairable
+        FROM repair_tickets
+        WHERE ($1::text IS NULL OR received_at >= $1::text)
+          AND ($2::text IS NULL OR received_at < $2::text)
+        GROUP BY LEFT(received_at, 7)
+        ORDER BY month DESC
+        LIMIT 12
+      `, [from, until]),
+      database.query(`
+        SELECT category, COUNT(*)::integer AS total
+        FROM repair_tickets
+        WHERE ($1::text IS NULL OR received_at >= $1::text)
+          AND ($2::text IS NULL OR received_at < $2::text)
+        GROUP BY category
+        ORDER BY total DESC, category
+      `, [from, until]),
+      database.query(`
+        SELECT COALESCE(u.name, NULLIF(BTRIM(r.technician), ''), 'Unassigned') AS technician,
+          COUNT(*)::integer AS total,
+          COUNT(*) FILTER (WHERE r.status = 'Completed')::integer AS completed,
+          COUNT(*) FILTER (WHERE r.status = 'Unrepairable')::integer AS unrepairable
+        FROM repair_tickets r
+        LEFT JOIN users u ON u.id = r.technician_user_id
+        WHERE ($1::text IS NULL OR r.received_at >= $1::text)
+          AND ($2::text IS NULL OR r.received_at < $2::text)
+          AND ($3::text IS NULL
+            OR POSITION(LOWER($3::text) IN LOWER(COALESCE(u.name, r.technician, ''))) > 0)
+        GROUP BY COALESCE(u.id, 0), COALESCE(u.name, NULLIF(BTRIM(r.technician), ''), 'Unassigned')
+        ORDER BY total DESC, technician
+        LIMIT 10
+      `, [from, until, technicianSearch]),
+      database.query(`
+        SELECT MIN(issue) AS issue, COUNT(*)::integer AS total
+        FROM repair_tickets
+        WHERE ($1::text IS NULL OR received_at >= $1::text)
+          AND ($2::text IS NULL OR received_at < $2::text)
+          AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(issue)) > 0)
+        GROUP BY LOWER(BTRIM(issue))
+        ORDER BY total DESC, LOWER(BTRIM(issue))
+        LIMIT 10
+      `, [from, until, issueSearch]),
+      database.query(`
+        SELECT COUNT(*)::integer AS total,
+          COUNT(*) FILTER (WHERE received_at::timestamptz < $1::timestamptz - INTERVAL '7 days')::integer AS "over7Days",
+          COUNT(*) FILTER (WHERE received_at::timestamptz < $1::timestamptz - INTERVAL '14 days')::integer AS "over14Days"
+        FROM repair_tickets
+        WHERE status IN ('Received', 'In Progress')
+      `, [now]),
+      database.query(`
+        SELECT r.id, r.ticket, r.student, r.computer, r.status, r.received_at AS "receivedAt",
+          COALESCE(u.name, NULLIF(BTRIM(r.technician), ''), 'Unassigned') AS technician,
+          FLOOR(GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - r.received_at::timestamptz)) / 86400))::integer AS "ageDays"
+        FROM repair_tickets r
+        LEFT JOIN users u ON u.id = r.technician_user_id
+        WHERE r.status IN ('Received', 'In Progress')
+          AND ($2::text IS NULL
+            OR POSITION(LOWER($2::text) IN LOWER(r.ticket)) > 0
+            OR POSITION(LOWER($2::text) IN LOWER(r.student)) > 0
+            OR POSITION(LOWER($2::text) IN LOWER(r.computer)) > 0
+            OR POSITION(LOWER($2::text) IN LOWER(COALESCE(u.name, r.technician, ''))) > 0)
+        ORDER BY r.received_at, r.id
+        LIMIT 10
+      `, [now, backlogSearch])
+    ]);
+    return {
+      ...institutionSummary,
+      repairs: repairResult.rows[0],
+      customerAccounts: customerResult.rows[0].registered,
+      activeCustomerAccounts: customerResult.rows[0].active,
+      facultyBreakdown: facultyResult.rows,
+      departmentBreakdown: departmentResult.rows,
+      mostRepairedStudents: studentResult.rows,
+      mostRepairedComputers: computerResult.rows,
+      monthlyRepairTrend: monthResult.rows.reverse(),
+      repairCategories: categoryResult.rows,
+      technicianBreakdown: technicianResult.rows,
+      issueBreakdown: issueResult.rows,
+      backlog: {
+        total: backlogResult.rows[0].total,
+        over7Days: backlogResult.rows[0].over7Days,
+        over14Days: backlogResult.rows[0].over14Days,
+        underOrEqual7Days: backlogResult.rows[0].total - backlogResult.rows[0].over7Days,
+        between7And14Days: backlogResult.rows[0].over7Days - backlogResult.rows[0].over14Days,
+        oldestTickets: backlogTicketsResult.rows
+      }
+    };
+  }
+
   async function listRecentComputers(limit = 4) {
     const boundedLimit = Math.min(Math.max(Number(limit) || 4, 1), 100);
     const { rows } = await database.query(`
@@ -524,7 +712,7 @@ export function createPostgresInstitutionRepository(database) {
   }
 
   return {
-    listFaculties, getSummary, listRecentComputers, createFaculty, updateFaculty, deleteFaculty,
+    listFaculties, getSummary, getReportData, listRecentComputers, createFaculty, updateFaculty, deleteFaculty,
     createDepartment, updateDepartment, deleteDepartment, listStudents, listRepairStudents,
     createStudent: input => saveStudent(input),
     updateStudent: (id, input) => saveStudent(input, id),
