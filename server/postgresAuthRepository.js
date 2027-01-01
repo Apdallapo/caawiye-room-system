@@ -29,6 +29,20 @@ function validateName(name) {
   return name.trim();
 }
 
+function validateStaffPhone(phone, role) {
+  const required = role === "admin" || role === "technician";
+  if (typeof phone !== "string") {
+    if (!required && (phone === undefined || phone === null || phone === "")) return "";
+    throw inputError("Phone number is required for administrator and technician accounts.");
+  }
+  const normalized = phone.trim();
+  if (required && !normalized) {
+    throw inputError("Phone number is required for administrator and technician accounts.");
+  }
+  if (normalized.length > 40) throw inputError("Phone number must be 40 characters or fewer.");
+  return normalized;
+}
+
 function validatePassword(password) {
   if (typeof password !== "string" || password.length < 12 || password.length > 128) {
     throw inputError("Password must be between 12 and 128 characters.");
@@ -85,6 +99,7 @@ function publicUser(user) {
     id: user.id,
     name: user.name,
     email: user.email,
+    phone: user.phone || "",
     role: user.role,
     active: Boolean(user.active),
     createdAt: user.created_at
@@ -141,19 +156,19 @@ export function createPostgresAuthRepository(database) {
 
   async function list() {
     const { rows } = await database.query(
-      "SELECT id, name, email, role, active, created_at FROM users ORDER BY name, id"
+      "SELECT id, name, email, phone, role, active, created_at FROM users ORDER BY name, id"
     );
     return rows.map(publicUser);
   }
 
   async function listAccounts() {
     const { rows } = await database.query(`
-      SELECT id, name, email, role, active, created_at,
+      SELECT id, name, email, phone, role, active, created_at,
         NULL::integer AS student_record_id, NULL::text AS username,
         NULL::text AS student_name, 'staff' AS account_type
       FROM users
       UNION ALL
-      SELECT ca.id, ca.name, ca.email, 'customer' AS role, ca.active, ca.created_at,
+      SELECT ca.id, ca.name, ca.email, NULL::text AS phone, 'customer' AS role, ca.active, ca.created_at,
         ca.student_record_id, ca.username, s.full_name AS student_name, 'customer' AS account_type
       FROM customer_accounts ca
       LEFT JOIN students s ON s.id = ca.student_record_id
@@ -176,7 +191,7 @@ export function createPostgresAuthRepository(database) {
   async function listRepairAssignees() {
     const { rows } = await database.query(`
       SELECT id, name, role FROM users
-      WHERE role IN ('admin', 'technician') AND active = TRUE
+      WHERE role IN ('admin', 'technician') AND active = TRUE AND BTRIM(phone) <> ''
       ORDER BY name, id
     `);
     return rows;
@@ -209,6 +224,7 @@ export function createPostgresAuthRepository(database) {
     if (!allowedRoles.has(role)) throw inputError("Role is not supported.");
     const name = validateName(input.name);
     const email = normalizeEmail(input.email);
+    const phone = validateStaffPhone(input.phone, role);
     const passwordHash = await hashPassword(validatePassword(input.password));
     try {
       return await database.transaction(async () => {
@@ -221,10 +237,10 @@ export function createPostgresAuthRepository(database) {
           throw inputError("An account with this email already exists.", 409);
         }
         const { rows } = await database.query(`
-          INSERT INTO users (name, email, password_hash, role, created_at)
-          VALUES ($1, $2, $3, $4, $5)
+          INSERT INTO users (name, email, phone, password_hash, role, created_at)
+          VALUES ($1, $2, $3, $4, $5, $6)
           RETURNING *
-        `, [name, email, passwordHash, role, new Date().toISOString()]);
+        `, [name, email, phone, passwordHash, role, new Date().toISOString()]);
         return publicUser(rows[0]);
       });
     } catch (error) {
@@ -238,6 +254,7 @@ export function createPostgresAuthRepository(database) {
     }
     const name = validateName(input.name);
     const email = normalizeEmail(input.email);
+    const phone = validateStaffPhone(input.phone, "admin");
     const passwordHash = await hashPassword(validatePassword(input.password));
     try {
       return await database.transaction(async () => {
@@ -247,10 +264,10 @@ export function createPostgresAuthRepository(database) {
           throw inputError("An account with this email already exists.", 409);
         }
         const { rows } = await database.query(`
-          INSERT INTO users (name, email, password_hash, role, created_at)
-          VALUES ($1, $2, $3, 'admin', $4)
+          INSERT INTO users (name, email, phone, password_hash, role, created_at)
+          VALUES ($1, $2, $3, $4, 'admin', $5)
           RETURNING *
-        `, [name, email, passwordHash, new Date().toISOString()]);
+        `, [name, email, phone, passwordHash, new Date().toISOString()]);
         return publicUser(rows[0]);
       });
     } catch (error) {
@@ -310,6 +327,7 @@ export function createPostgresAuthRepository(database) {
     const email = normalizeEmail(input.email);
     const role = input.role;
     if (!allowedRoles.has(role)) throw inputError("Role is not supported.");
+    const phone = validateStaffPhone(input.phone, role);
     if (typeof input.active !== "boolean") throw inputError("Account active must be true or false.");
     const passwordHash = input.password === undefined || input.password === null || input.password === ""
       ? null
@@ -327,6 +345,15 @@ export function createPostgresAuthRepository(database) {
           throw inputError("You cannot change your own role, active status, or password here.", 409);
         }
         if (await findCustomerByUsername(email)) throw inputError("An account with this email already exists.", 409);
+        if (role === "viewer" || !input.active) {
+          const { rows: assignedRows } = await database.query(
+            "SELECT 1 FROM repair_tickets WHERE technician_user_id = $1 LIMIT 1",
+            [id]
+          );
+          if (assignedRows.length) {
+            throw inputError("Reassign this staff member's repair tickets before changing their role or deactivating the account.", 409);
+          }
+        }
 
         const { rows: totalRows } = await database.query(
           "SELECT COUNT(*)::integer AS count FROM users WHERE role = 'admin'"
@@ -343,12 +370,12 @@ export function createPostgresAuthRepository(database) {
           throw inputError("At least one active Super Administrator must remain.", 409);
         }
 
-        const values = [name, email, role, input.active, id];
-        const passwordClause = passwordHash ? ", password_hash = $6" : "";
+        const values = [name, email, phone, role, input.active, id];
+        const passwordClause = passwordHash ? ", password_hash = $7" : "";
         if (passwordHash) values.push(passwordHash);
         const { rows } = await database.query(`
-          UPDATE users SET name = $1, email = $2, role = $3, active = $4${passwordClause}
-          WHERE id = $5
+          UPDATE users SET name = $1, email = $2, phone = $3, role = $4, active = $5${passwordClause}
+          WHERE id = $6
           RETURNING *
         `, values);
         return publicUser(rows[0]);
@@ -437,6 +464,13 @@ export function createPostgresAuthRepository(database) {
           "SELECT COUNT(*)::integer AS count FROM users WHERE role = 'admin' AND active = TRUE"
         );
         if (countRows[0].count <= 1) throw inputError("At least one active Super Administrator must remain.", 409);
+      }
+      const { rows: assignedRows } = await database.query(
+        "SELECT 1 FROM repair_tickets WHERE technician_user_id = $1 LIMIT 1",
+        [id]
+      );
+      if (assignedRows.length) {
+        throw inputError("Reassign this staff member's repair tickets before deleting the account.", 409);
       }
       await database.query("DELETE FROM users WHERE id = $1", [id]);
       return { deleted: true, id };

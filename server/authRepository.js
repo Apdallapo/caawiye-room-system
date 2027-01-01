@@ -28,6 +28,20 @@ function validateName(name) {
   return name.trim();
 }
 
+function validateStaffPhone(phone, role) {
+  const required = role === "admin" || role === "technician";
+  if (typeof phone !== "string") {
+    if (!required && (phone === undefined || phone === null || phone === "")) return "";
+    throw inputError("Phone number is required for administrator and technician accounts.");
+  }
+  const normalized = phone.trim();
+  if (required && !normalized) {
+    throw inputError("Phone number is required for administrator and technician accounts.");
+  }
+  if (normalized.length > 40) throw inputError("Phone number must be 40 characters or fewer.");
+  return normalized;
+}
+
 function validatePassword(password) {
   if (typeof password !== "string" || password.length < 12 || password.length > 128) {
     throw inputError("Password must be between 12 and 128 characters.");
@@ -84,6 +98,7 @@ function publicUser(user) {
     id: user.id,
     name: user.name,
     email: user.email,
+    phone: user.phone || "",
     role: user.role,
     active: Boolean(user.active),
     createdAt: user.created_at
@@ -130,6 +145,7 @@ export function createAuthRepository(database) {
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('admin', 'technician', 'viewer')),
+      phone TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
       created_at TEXT NOT NULL
     );
@@ -145,6 +161,10 @@ export function createAuthRepository(database) {
       student_record_id INTEGER REFERENCES students(id) ON DELETE SET NULL
     );
   `);
+  const userColumns = new Set(database.pragma("table_info(users)").map(column => column.name));
+  if (!userColumns.has("phone")) {
+    database.exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+  }
   const customerColumns = new Set(database.pragma("table_info(customer_accounts)").map(column => column.name));
   if (!customerColumns.has("username")) {
     database.exec("ALTER TABLE customer_accounts ADD COLUMN username TEXT");
@@ -178,7 +198,7 @@ export function createAuthRepository(database) {
   }
 
   function list() {
-    return database.prepare("SELECT id, name, email, role, active, created_at FROM users ORDER BY name, id")
+    return database.prepare("SELECT id, name, email, phone, role, active, created_at FROM users ORDER BY name, id")
       .all().map(publicUser);
   }
 
@@ -208,7 +228,7 @@ export function createAuthRepository(database) {
     return database.prepare(`
       SELECT id, name, role
       FROM users
-      WHERE role IN ('admin', 'technician') AND active = 1
+      WHERE role IN ('admin', 'technician') AND active = 1 AND trim(phone) <> ''
       ORDER BY name, id
     `).all();
   }
@@ -220,6 +240,7 @@ export function createAuthRepository(database) {
     if (!allowedRoles.has(role)) throw inputError("Role is not supported.");
     const name = validateName(input.name);
     const email = normalizeEmail(input.email);
+    const phone = validateStaffPhone(input.phone, role);
     const passwordHash = await hashPassword(validatePassword(input.password));
     const createdAt = new Date().toISOString();
     const insert = database.transaction(() => {
@@ -231,9 +252,9 @@ export function createAuthRepository(database) {
       }
       try {
         const result = database.prepare(`
-          INSERT INTO users (name, email, password_hash, role, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `).run(name, email, passwordHash, role, createdAt);
+          INSERT INTO users (name, email, phone, password_hash, role, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(name, email, phone, passwordHash, role, createdAt);
         return publicUser(findById.get(result.lastInsertRowid));
       } catch (error) {
         duplicateEmailError(error);
@@ -249,6 +270,7 @@ export function createAuthRepository(database) {
     }
     const name = validateName(input.name);
     const email = normalizeEmail(input.email);
+    const phone = validateStaffPhone(input.phone, "admin");
     const passwordHash = await hashPassword(validatePassword(input.password));
     const insert = database.transaction(() => {
       if (!setupRequired()) throw inputError("Initial administrator setup is already complete.", 409);
@@ -256,9 +278,9 @@ export function createAuthRepository(database) {
         throw inputError("An account with this email already exists.", 409);
       }
       const result = database.prepare(`
-        INSERT INTO users (name, email, password_hash, role, created_at)
-        VALUES (?, ?, ?, 'admin', ?)
-      `).run(name, email, passwordHash, new Date().toISOString());
+        INSERT INTO users (name, email, phone, password_hash, role, created_at)
+        VALUES (?, ?, ?, ?, 'admin', ?)
+      `).run(name, email, phone, passwordHash, new Date().toISOString());
       return publicUser(findById.get(result.lastInsertRowid));
     });
     try {
@@ -315,6 +337,7 @@ export function createAuthRepository(database) {
     const email = normalizeEmail(input.email);
     const role = input.role;
     if (!allowedRoles.has(role)) throw inputError("Role is not supported.");
+    const phone = validateStaffPhone(input.phone, role);
     if (typeof input.active !== "boolean") throw inputError("Account active must be true or false.");
     const passwordHash = input.password === undefined || input.password === null || input.password === ""
       ? null
@@ -329,6 +352,13 @@ export function createAuthRepository(database) {
         throw inputError("You cannot change your own role, active status, or password here.", 409);
       }
       if (findCustomerByUsername.get(email)) throw inputError("An account with this email already exists.", 409);
+      if (
+        database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repair_tickets'").get()
+        && database.prepare("SELECT 1 FROM repair_tickets WHERE technician_user_id = ? LIMIT 1").get(id)
+        && (role === "viewer" || !input.active)
+      ) {
+        throw inputError("Reassign this staff member's repair tickets before changing their role or deactivating the account.", 409);
+      }
 
       const totalAdmins = database.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get().count;
       if (current.role !== "admin" && role === "admin" && totalAdmins >= 2) {
@@ -344,14 +374,14 @@ export function createAuthRepository(database) {
       try {
         if (passwordHash) {
           database.prepare(`
-            UPDATE users SET name = ?, email = ?, role = ?, active = ?, password_hash = ?
+            UPDATE users SET name = ?, email = ?, phone = ?, role = ?, active = ?, password_hash = ?
             WHERE id = ?
-          `).run(name, email, role, Number(input.active), passwordHash, id);
+          `).run(name, email, phone, role, Number(input.active), passwordHash, id);
         } else {
           database.prepare(`
-            UPDATE users SET name = ?, email = ?, role = ?, active = ?
+            UPDATE users SET name = ?, email = ?, phone = ?, role = ?, active = ?
             WHERE id = ?
-          `).run(name, email, role, Number(input.active), id);
+          `).run(name, email, phone, role, Number(input.active), id);
         }
         return publicUser(findById.get(id));
       } catch (error) {
@@ -433,6 +463,12 @@ export function createAuthRepository(database) {
       if (current.role === "admin" && current.active) {
         const activeAdmins = database.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND active = 1").get().count;
         if (activeAdmins <= 1) throw inputError("At least one active Super Administrator must remain.", 409);
+      }
+      if (
+        database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repair_tickets'").get()
+        && database.prepare("SELECT 1 FROM repair_tickets WHERE technician_user_id = ? LIMIT 1").get(id)
+      ) {
+        throw inputError("Reassign this staff member's repair tickets before deleting the account.", 409);
       }
       database.prepare("DELETE FROM users WHERE id = ?").run(id);
       return { deleted: true, id };

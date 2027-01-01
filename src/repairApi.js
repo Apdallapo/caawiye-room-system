@@ -25,6 +25,13 @@ export function updateRepairStatus(ticket, status, note) {
   });
 }
 
+export function updateRepairAssignee(ticket, technicianUserId) {
+  return apiRequest(`/api/repairs/${encodeURIComponent(ticket)}/assignee`, {
+    method: "PATCH",
+    body: JSON.stringify({ technicianUserId })
+  });
+}
+
 export function markRepairReturned(ticket) {
   return apiRequest(`/api/repairs/${encodeURIComponent(ticket)}/pickup`, {
     method: "POST"

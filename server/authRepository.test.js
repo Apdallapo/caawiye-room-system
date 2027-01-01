@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { createAuthRepository, hashPassword, verifyPassword } from "./authRepository.js";
 import { createInstitutionRepository } from "./institutionRepository.js";
+import { createRepairRepository } from "./repairRepository.js";
 
 function createTestRepository(t) {
   const database = new Database(":memory:");
@@ -23,12 +24,17 @@ test("passwords are salted and verify only against their matching secret", async
 test("initial setup creates one admin and cannot be repeated", async t => {
   const repository = createTestRepository(t);
   await assert.rejects(
-    repository.createFirstAdmin({ name: "First Admin", email: "admin@example.test", password: "short" }),
+    repository.createFirstAdmin({ name: "First Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "short" }),
     /Password must be between 12 and 128 characters/
+  );
+  await assert.rejects(
+    repository.createFirstAdmin({ name: "First Admin", email: "admin@example.test", password: "a-strong-password-123" }),
+    /Phone number is required/
   );
   const admin = await repository.createFirstAdmin({
     name: "First Admin",
     email: "ADMIN@example.test",
+    phone: "+252 61 555 0001",
     password: "a-strong-password-123"
   });
 
@@ -36,7 +42,7 @@ test("initial setup creates one admin and cannot be repeated", async t => {
   assert.equal(admin.email, "admin@example.test");
   assert.equal(repository.setupRequired(), false);
   await assert.rejects(
-    repository.createFirstAdmin({ name: "Second Admin", email: "second@example.test", password: "another-strong-password" }),
+    repository.createFirstAdmin({ name: "Second Admin", email: "second@example.test", phone: "+252 61 555 0002", password: "another-strong-password" }),
     { statusCode: 409 }
   );
   assert.equal(repository.list().length, 1);
@@ -47,14 +53,24 @@ test("authentication is case-insensitive and user creation enforces role and uni
   await repository.createFirstAdmin({
     name: "First Admin",
     email: "admin@example.test",
+    phone: "+252 61 555 0001",
     password: "a-strong-password-123"
   });
   const technician = await repository.createUser({
     name: "Tech User",
     email: "tech@example.test",
+    phone: "+252 61 555 0101",
     password: "technician-password-123",
     role: "technician"
   });
+  assert.equal(repository.listAccounts().find(account =>
+    account.id === technician.id && account.accountType === "staff").phone, technician.phone);
+  await assert.rejects(repository.createUser({
+    name: "Phone-less Technician",
+    email: "no-phone@example.test",
+    password: "technician-password-123",
+    role: "technician"
+  }), /Phone number is required/);
 
   assert.equal((await repository.authenticate("TECH@example.test", "technician-password-123")).id, technician.id);
   assert.deepEqual(repository.listTechnicians(), [{ id: technician.id, name: "Tech User" }]);
@@ -66,12 +82,13 @@ test("authentication is case-insensitive and user creation enforces role and uni
   const secondAdmin = await repository.createUser({
     name: "Second Super Admin",
     email: "admin2@example.test",
+    phone: "+252 61 555 0002",
     password: "another-password-123",
     role: "admin"
   });
   assert.equal(secondAdmin.role, "admin");
   await assert.rejects(
-    repository.createUser({ name: "Third Admin", email: "admin3@example.test", password: "another-password-123", role: "admin" }),
+    repository.createUser({ name: "Third Admin", email: "admin3@example.test", phone: "+252 61 555 0003", password: "another-password-123", role: "admin" }),
     { statusCode: 409 }
   );
 });
@@ -81,6 +98,7 @@ test("customer accounts use usernames and four-digit PINs and authenticate separ
   await repository.createFirstAdmin({
     name: "First Admin",
     email: "admin@example.test",
+    phone: "+252 61 555 0001",
     password: "a-strong-password-123"
   });
 
@@ -116,6 +134,7 @@ test("customer accounts can be assigned to one student each", async t => {
   const admin = await repository.createFirstAdmin({
     name: "First Admin",
     email: "admin@example.test",
+    phone: "+252 61 555 0001",
     password: "a-strong-password-123"
   });
   const faculty = institution.createFaculty({ name: "Engineering" });
@@ -158,17 +177,20 @@ test("administrators can manage staff and customer accounts without losing the l
   const admin = await repository.createFirstAdmin({
     name: "First Admin",
     email: "admin@example.test",
+    phone: "+252 61 555 0001",
     password: "a-strong-password-123"
   });
   const otherAdmin = await repository.createUser({
     name: "Second Admin",
     email: "admin2@example.test",
+    phone: "+252 61 555 0002",
     password: "another-strong-password",
     role: "admin"
   });
   const technician = await repository.createUser({
     name: "Tech User",
     email: "tech@example.test",
+    phone: "+252 61 555 0101",
     password: "technician-password-123",
     role: "technician"
   });
@@ -215,4 +237,48 @@ test("administrators can manage staff and customer accounts without losing the l
   assert.deepEqual(repository.deleteUser(otherAdmin.id, admin.id), { deleted: true, id: otherAdmin.id });
   assert.deepEqual(repository.deleteCustomerAccount(customer.id), { deleted: true, id: customer.id });
   assert.equal(repository.listAccounts().some(account => account.id === customer.id && account.accountType === "customer"), false);
+});
+
+test("assigned staff cannot be demoted, deactivated, or deleted until repairs are reassigned", async t => {
+  const database = new Database(":memory:");
+  t.after(() => database.close());
+  createInstitutionRepository(database);
+  const auth = createAuthRepository(database);
+  const admin = await auth.createFirstAdmin({
+    name: "First Admin",
+    email: "admin@example.test",
+    phone: "+252 61 555 0001",
+    password: "a-strong-password-123"
+  });
+  const technician = await auth.createUser({
+    name: "Tech User",
+    email: "tech@example.test",
+    phone: "+252 61 555 0101",
+    password: "technician-password-123",
+    role: "technician"
+  });
+  const repairs = createRepairRepository(database);
+  const repair = repairs.create({
+    student: "Test Student",
+    faculty: "Engineering",
+    computer: "Test Computer",
+    category: "Hardware",
+    issue: "Broken keyboard",
+    description: "Test repair.",
+    technicianUserId: technician.id
+  });
+  const demotion = {
+    name: technician.name,
+    email: technician.email,
+    phone: technician.phone,
+    role: "viewer",
+    active: false
+  };
+
+  await assert.rejects(auth.updateUser(technician.id, demotion, admin.id), { statusCode: 409 });
+  assert.throws(() => auth.deleteUser(technician.id, admin.id), { statusCode: 409 });
+
+  repairs.assign(repair.ticket, admin.id);
+  assert.equal((await auth.updateUser(technician.id, demotion, admin.id)).role, "viewer");
+  assert.deepEqual(auth.deleteUser(technician.id, admin.id), { deleted: true, id: technician.id });
 });

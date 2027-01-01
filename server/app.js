@@ -181,6 +181,26 @@ export function createApp(database, {
   const authenticated = requireAuthentication(auth);
   const staff = requireRoles("admin", "technician");
   const staffAndViewers = requireRoles("admin", "technician", "viewer");
+  async function resolveRepairAssignee(request, requestedId) {
+    if (request.user.role === "technician") return request.user.id;
+
+    const assigneeId = requestedId === undefined || requestedId === null || requestedId === ""
+      ? request.user.id
+      : Number(requestedId);
+    const assignee = (await auth.listRepairAssignees())
+      .find(candidate => candidate.id === assigneeId);
+    if (!assignee) {
+      throw Object.assign(new Error("Choose an active administrator or technician with a phone number."), {
+        statusCode: 400
+      });
+    }
+    if (assignee.role === "admin" && assignee.id !== request.user.id) {
+      throw Object.assign(new Error("Administrators can assign repairs only to themselves or an active technician."), {
+        statusCode: 400
+      });
+    }
+    return assignee.id;
+  }
   const customerTrackingLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 30,
@@ -339,8 +359,11 @@ export function createApp(database, {
     response.json(await auth.listTechnicians());
   });
 
-  app.get("/api/repair-assignees", authenticated, requireRoles("admin", "technician"), async (_request, response) => {
-    response.json(await auth.listRepairAssignees());
+  app.get("/api/repair-assignees", authenticated, requireRoles("admin", "technician"), async (request, response) => {
+    const assignees = await auth.listRepairAssignees();
+    response.json(request.user.role === "admin"
+      ? assignees.filter(assignee => assignee.role === "technician" || assignee.id === request.user.id)
+      : []);
   });
 
   app.post("/api/students", authenticated, requireRoles("admin"), async (request, response) => {
@@ -391,6 +414,12 @@ export function createApp(database, {
     response.json(await repairs.deleteRepair(request.params.ticket));
   });
 
+  app.patch("/api/repairs/:ticket/assignee", authenticated, requireRoles("admin"), async (request, response) => {
+    validateJsonObject(request);
+    const technicianUserId = await resolveRepairAssignee(request, request.body.technicianUserId);
+    response.json(await repairs.assign(request.params.ticket, technicianUserId));
+  });
+
   app.get("/api/repairs/:ticket", authenticated, staffAndViewers, async (request, response) => {
     const repair = await repairs.get(request.params.ticket);
     if (!repair) return response.status(404).json({ error: "Repair ticket was not found." });
@@ -399,7 +428,11 @@ export function createApp(database, {
 
   app.post("/api/repairs", authenticated, staff, async (request, response) => {
     validateJsonObject(request);
-    response.status(201).json(await repairs.createFromRecords(request.body));
+    const technicianUserId = await resolveRepairAssignee(request, request.body.technicianUserId);
+    response.status(201).json(await repairs.createFromRecords({
+      ...request.body,
+      technicianUserId
+    }));
   });
 
   app.post("/api/repair-intakes", authenticated, staff, async (request, response) => {
@@ -409,11 +442,13 @@ export function createApp(database, {
       error.statusCode = 400;
       throw error;
     }
+    const technicianUserId = await resolveRepairAssignee(request, request.body.repair.technicianUserId);
     if (isPostgres) {
       const result = await database.transaction(async () => {
         const registration = await institution.registerComputer(request.body);
         const repair = await repairs.createFromRecords({
           ...request.body.repair,
+          technicianUserId,
           studentRecordId: registration.student.id,
           computerRecordId: registration.computer.id
         });
@@ -425,6 +460,7 @@ export function createApp(database, {
       const registration = institution.registerComputer(request.body);
       const repair = repairs.createFromRecords({
         ...request.body.repair,
+        technicianUserId,
         studentRecordId: registration.student.id,
         computerRecordId: registration.computer.id
       });

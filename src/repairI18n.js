@@ -285,6 +285,8 @@ const somali = {
   "Remove": "Ka saar",
   "Add item": "Ku dar agab",
   "Assigned technician": "Farsamayaqaanka loo xilsaaray",
+  "Assigned staff member": "Shaqaalaha loo xilsaaray",
+  "Staff phone": "Telefoonka shaqaalaha",
   "Unassigned": "Lama xilsaarin",
   "Faculty name": "Magaca kulliyadda",
   "Department name": "Magaca waaxda",

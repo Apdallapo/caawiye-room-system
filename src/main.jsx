@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { getAllowedStatusTransitions } from "./repairWorkflow.js";
 import {
   createRepair as createRepairApi, createRepairIntake as createRepairIntakeApi, deleteRepair as deleteRepairApi,
-  markRepairReturned as markRepairReturnedApi, listRepairs, updateRepairStatus as updateRepairStatusApi
+  markRepairReturned as markRepairReturnedApi, listRepairs, updateRepairAssignee as updateRepairAssigneeApi,
+  updateRepairStatus as updateRepairStatusApi
 } from "./repairApi.js";
 import {
   createCustomerAccount as createCustomerAccountApi, createUser as createUserApi,
@@ -46,7 +47,6 @@ const iconPaths = {
   returned: "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5",
   trend: "m3 17 6-6 4 4 8-9 M15 6h6v6"
 };
-
 function Icon({ name, size = 20 }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={iconPaths[name] || iconPaths.about} /></svg>;
 }
@@ -71,7 +71,10 @@ function AuthScreen({ language, onLanguageChange, setupRequired, loading, busy, 
     {loading ? <div className="auth-loading" role="status">{t("Loading…")}</div> : setupRequired === null
       ? <button className="primary" onClick={onRetry}>{t("Retry connection")}</button>
       : <form className="auth-form" onSubmit={onSubmit}>
-        {isSetup && <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>}
+        {isSetup && <>
+          <label>{t("Full name")}<input name="name" autoComplete="name" required minLength="2" maxLength="120" /></label>
+          <label>{t("Phone number")}<input name="phone" autoComplete="tel" required maxLength="40" /></label>
+        </>}
         <label>{t(isSignup ? "Username" : isSetup ? "Email" : "Email or username")}<input type={isSetup ? "email" : "text"} name={isSignup ? "username" : "email"} autoComplete="username" required maxLength="254" /></label>
         <label>{t(isSignup ? "Four-digit customer PIN" : "Password")}<input
           name="password"
@@ -117,6 +120,8 @@ function CustomerPortal({ language, onLanguageChange, user, onLogout, onLookup, 
         {repair && <div><dt>{t("Ticket")}</dt><dd>{repair.ticket}</dd></div>}
         {repair && <div><dt>{t("Current status")}</dt><dd><span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span></dd></div>}
         {repair && <div><dt>{t("Issue")}</dt><dd>{repair.issue}</dd></div>}
+        {repair?.technician && <div><dt>{t("Assigned staff member")}</dt><dd>{repair.technician}</dd></div>}
+        {repair?.technicianPhone && <div><dt>{t("Staff phone")}</dt><dd><a href={`tel:${repair.technicianPhone}`}>{repair.technicianPhone}</a></dd></div>}
         {repair && <div><dt>{t("Last updated")}</dt><dd>{new Date(repair.updatedAt).toLocaleString(language === "SO" ? "so-SO" : "en-US")}</dd></div>}
       </dl>
       {!repair && <p className="empty-state">{t("This computer is registered, but no repair ticket has been recorded yet.")}</p>}
@@ -399,6 +404,9 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedRepair, setSelectedRepair] = useState("");
+  const [selectedRepairAssigneeId, setSelectedRepairAssigneeId] = useState("");
+  const [repairAssigneeBusy, setRepairAssigneeBusy] = useState(false);
+  const [repairAssigneeError, setRepairAssigneeError] = useState("");
   const [editingItem, setEditingItem] = useState(null);
   const [selectedFacultyId, setSelectedFacultyId] = useState("");
   const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
@@ -583,7 +591,7 @@ function App() {
     const password = form.get("password");
     try {
       const result = authState.setupRequired
-        ? await setupAdmin({ email: form.get("email"), password, name: form.get("name") })
+        ? await setupAdmin({ email: form.get("email"), password, name: form.get("name"), phone: form.get("phone") })
         : signupMode
           ? await signUpCustomer({ username: form.get("username"), password })
           : await login({ email: form.get("email"), password });
@@ -644,6 +652,7 @@ function App() {
   const openAction = (action, item = null) => {
     setModal(action);
     if (action === "Create User") setNewAccountRole("technician");
+    if (action === "New Repair Ticket") setSelectedRepairAssigneeId(user?.role === "admin" ? String(user.id) : "");
     setEditingItem(action === "Add Department" ? null : item);
     setSelectedFacultyId(String(action === "Add Department" ? item?.id || "" : item?.facultyId || ""));
     setSelectedDepartmentId(String(item?.departmentId || ""));
@@ -888,6 +897,7 @@ function App() {
           : {
             name: form.get("name"),
             email: form.get("email"),
+            phone: form.get("phone"),
             password: form.get("password")
           };
         const created = role === "customer"
@@ -914,6 +924,7 @@ function App() {
         } : {
           name: form.get("name"),
           email: form.get("email"),
+          phone: form.get("phone"),
           active: editingSelf ? editingItem.active : form.get("active") === "true",
           password: editingSelf ? undefined : (form.get("password") || undefined)
         };
@@ -1050,14 +1061,35 @@ function App() {
   };
 
   const columns = {
-    Repairs: [["ticket", "Ticket #"], ["student", "Student Name"], ["computer", "Device"], ["issue", "Issue"], ["category", "Category"], ["technician", "Technician"], ["receivedAt", "Received"], ["status", "Status"]],
+    Repairs: [["ticket", "Ticket #"], ["student", "Student Name"], ["computer", "Device"], ["issue", "Issue"], ["category", "Category"], ["technician", "Assigned staff member"], ["receivedAt", "Received"], ["status", "Status"]],
     Students: [["studentId", "Student ID"], ["fullName", "Full Name"], ["faculty", "Faculty"], ["department", "Department"], ["phone", "Phone"], ["semester", "Semester"]],
     Computers: [["id", "Computer #"], ["computerType", "Type"], ["brand", "Brand"], ["color", "Color"], ["studentName", "Student"]],
-    Users: [["name", "Name"], ["email", "Email / username"], ["role", "Role"], ["studentName", "Assigned student"], ["active", "Active"]]
+    Users: [["name", "Name"], ["email", "Email / username"], ["phone", "Phone number"], ["role", "Role"], ["studentName", "Assigned student"], ["active", "Active"]]
   };
   const rowsForPage = page === "Repairs" ? repairs : page === "Students" ? students : page === "Computers" ? computers : page === "Users" ? users : [];
   const headings = columns[page];
   const user = authState?.user;
+  const openRepairDetails = ticket => {
+    const repair = repairs.find(row => row.ticket === ticket);
+    setSelectedRepair(ticket);
+    setSelectedRepairAssigneeId(repair?.technicianUserId ? String(repair.technicianUserId) : "");
+    setRepairAssigneeError("");
+    if (user?.role === "admin") void loadTechnicians();
+  };
+  const saveRepairAssignee = async repair => {
+    setRepairAssigneeBusy(true);
+    setRepairAssigneeError("");
+    try {
+      const updated = await updateRepairAssigneeApi(repair.ticket, selectedRepairAssigneeId);
+      setRepairs(rows => rows.map(row => row.ticket === repair.ticket ? updated : row));
+      setSelectedRepairAssigneeId(String(updated.technicianUserId));
+      notify("{ticket} assigned to {name}.", { ticket: repair.ticket, name: updated.technician });
+    } catch (error) {
+      setRepairAssigneeError(error.message);
+    } finally {
+      setRepairAssigneeBusy(false);
+    }
+  };
   const canWorkRepairs = user?.role === "admin" || user?.role === "technician";
   const canManageInstitutions = user?.role === "admin";
   const canManageUsers = user?.role === "admin";
@@ -1218,7 +1250,7 @@ function App() {
                 ? <p className="empty-state">{t("Loading repair tickets…")}</p>
                 : notificationItems.length > 0 ? <ul>
                 {notificationItems.map(repair => <li key={repair.ticket}>
-                  <button type="button" className="notification-item" onClick={() => { setSelectedRepair(repair.ticket); setNotificationsOpen(false); }}>
+                  <button type="button" className="notification-item" onClick={() => { openRepairDetails(repair.ticket); setNotificationsOpen(false); }}>
                     <span><strong>{repair.ticket}</strong> · {repair.student}</span>
                     <span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span>
                     <small>{t("Updated {date}", { date: new Date(repair.updatedAt || repair.receivedAt).toLocaleString(locale) })}</small>
@@ -1342,7 +1374,7 @@ function App() {
           </div>
           <div className="table-scroll"><table><thead><tr>{headings.map(([, title]) => <th key={title}>{t(title)}</th>)}{hasActionsColumn && <th>{t("Actions")}</th>}</tr></thead><tbody>
             {filteredRows.map((row, i) => <tr key={row.ticket || `${row.accountType || page}-${row.id || i}`}>{headings.map(([key]) => <td key={key}>
-              {key === "ticket" ? <button className="ticket-open" onClick={() => setSelectedRepair(row.ticket)}>{row[key]}</button>
+              {key === "ticket" ? <button className="ticket-open" onClick={() => openRepairDetails(row.ticket)}>{row[key]}</button>
                 : key === "status" && page === "Repairs" ? <div className="repair-status-cell">
                   <span className={`status status-${statusClass(row[key])}`}>{t(row[key])}</span>
                   {canWorkRepairs && getAllowedStatusTransitions(row.status).length > 0 && <select aria-label={t("Update status for {ticket}", { ticket: row.ticket })} value="" onChange={event => updateRepairStatus(row.ticket, event.target.value)}>
@@ -1356,6 +1388,7 @@ function App() {
                 : key === "receivedAt" ? new Date(row[key]).toLocaleDateString(locale)
                 : key === "id" && page === "Computers" ? `COMP-${String(row.id).padStart(4, "0")}`
                 : key === "active" ? t(row[key] ? "Yes" : "No")
+                : key === "phone" && page === "Users" ? row.phone || "—"
                 : key === "role" ? t(row[key] === "admin" ? "Super Administrator" : row[key])
                 : key === "studentName" && page === "Users" ? row[key] || "—"
                 : row[key]}</td>)}{(page === "Students" && canManageInstitutions || page === "Computers" && canWorkRepairs) && <td>
@@ -1507,7 +1540,12 @@ function App() {
               onChange={event => setOtherAccessoryDetails(event.target.value)}
             /></label>}
           </fieldset>
-          {canWorkRepairs && <label>{t("Assigned to")}<select name="technicianUserId" defaultValue=""><option value="">{t("Unassigned")}</option>{technicians.map(assignee => <option key={assignee.id} value={assignee.id}>{assignee.name} · {t(assignee.role === "admin" ? "Administrator" : "technician")}</option>)}</select></label>}
+          {user?.role === "admin"
+            ? <label>{t("Assigned to")}<select name="technicianUserId" required value={selectedRepairAssigneeId} onChange={event => setSelectedRepairAssigneeId(event.target.value)}>
+              <option value="" disabled>{t("Choose an assignee")}</option>
+              {technicians.map(assignee => <option key={assignee.id} value={assignee.id}>{assignee.name} · {t(assignee.role === "admin" ? "Administrator" : "technician")}</option>)}
+            </select></label>
+            : <p className="password-help">{t("This repair will be automatically assigned to you.")}</p>}
         </> : modal === "Add Faculty" || modal === "Edit Faculty" ? <>
           <label>{t("Faculty name")}<input name="name" required maxLength="160" defaultValue={editingItem?.name || ""} /></label>
           {editingItem && <label>{t("Status")}<select name="active" defaultValue={String(editingItem.active)}><option value="true">{t("Active")}</option><option value="false">{t("Inactive")}</option></select></label>}
@@ -1543,6 +1581,7 @@ function App() {
               <label>{t("Assigned student")}<select name="studentRecordId" defaultValue=""><option value="">{t("No student assigned")}</option>{availableCustomerStudents.map(student => <option key={student.id} value={student.id}>{student.fullName} · {student.studentId}</option>)}</select></label>
             </>
             : <label>{t("Email")}<input name="email" type="email" autoComplete="username" required maxLength="254" /></label>}
+          {newAccountRole !== "customer" && <label>{t("Phone number")}<input name="phone" autoComplete="tel" required={newAccountRole === "admin" || newAccountRole === "technician"} maxLength="40" /></label>}
           <label>{t(newAccountRole === "customer" ? "Four-digit customer PIN" : "Temporary password")}<input
             name="password"
             type="password"
@@ -1571,6 +1610,7 @@ function App() {
             </>
             : <>
               <label>{t("Email")}<input name="email" type="email" required maxLength="254" defaultValue={editingItem?.email || ""} /></label>
+              <label>{t("Phone number")}<input name="phone" autoComplete="tel" required={editingItem?.role === "admin" || editingItem?.role === "technician"} maxLength="40" defaultValue={editingItem?.phone || ""} /></label>
               {editingOwnAccount
                 ? <small className="password-help">{t("Your Super Administrator role and active status are protected to prevent lockout.")}</small>
                 : <label>{t("Role")}<select name="role" defaultValue={editingItem?.role || "viewer"}>
@@ -1607,8 +1647,21 @@ function App() {
         <section className="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="repair-detail-title">
           <div className="modal-heading"><h2 id="repair-detail-title">{repair.ticket}</h2><button type="button" aria-label={t("Close")} onClick={() => setSelectedRepair("")}>×</button></div>
           <dl className="repair-details">
-            {[["Student", repair.student], ["Faculty", repair.faculty], ["Computer", repair.computer], ["Items brought", repair.accessories?.length ? repair.accessories.map(item => item.color ? `${item.type} · ${item.color}` : item.type).join(", ") : "None"], ["Category", t(repair.category)], ["Issue", repair.issue], ["Description", repair.description], ["Assigned technician", repair.technician], ["Received", new Date(repair.receivedAt).toLocaleString(locale)], ["Customer pickup", repair.returnedAt ? new Date(repair.returnedAt).toLocaleString(locale) : "Not recorded"], ["Last updated", new Date(repair.updatedAt).toLocaleString(locale)]].map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}
+            {[["Student", repair.student], ["Faculty", repair.faculty], ["Computer", repair.computer], ["Items brought", repair.accessories?.length ? repair.accessories.map(item => item.color ? `${item.type} · ${item.color}` : item.type).join(", ") : "None"], ["Category", t(repair.category)], ["Issue", repair.issue], ["Description", repair.description], ["Assigned staff member", repair.technician], ["Staff phone", repair.technicianPhone], ["Received", new Date(repair.receivedAt).toLocaleString(locale)], ["Customer pickup", repair.returnedAt ? new Date(repair.returnedAt).toLocaleString(locale) : "Not recorded"], ["Last updated", new Date(repair.updatedAt).toLocaleString(locale)]].map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value || "—"}</dd></div>)}
           </dl>
+          {canManageInstitutions && <form className="repair-assignment-form" onSubmit={event => {
+            event.preventDefault();
+            void saveRepairAssignee(repair);
+          }}>
+            <label>{t("Assign to")}<select required value={selectedRepairAssigneeId} onChange={event => setSelectedRepairAssigneeId(event.target.value)}>
+              <option value="">{t("Choose an assignee")}</option>
+              {technicians.map(assignee => <option key={assignee.id} value={assignee.id}>{assignee.name} · {t(assignee.role === "admin" ? "Administrator" : "technician")}</option>)}
+            </select></label>
+            {repairAssigneeError && <p className="form-error" role="alert">{t(repairAssigneeError)}</p>}
+            <button className="small-action" type="submit" disabled={repairAssigneeBusy || !selectedRepairAssigneeId}>
+              {t(repairAssigneeBusy ? "Saving assignment…" : "Save assignment")}
+            </button>
+          </form>}
           <div className="history-heading"><h3>{t("Status history")}</h3><span className={`status status-${statusClass(repair.status)}`}>{t(repair.status)}</span></div>
           <ol className="status-history">{repair.statusHistory.map((entry, index) => <li key={`${entry.changedAt}-${index}`}><strong>{t(entry.status)}</strong><time>{new Date(entry.changedAt).toLocaleString(locale)}</time><small>{translateRepairHistoryNote(language, entry.note)}</small></li>)}</ol>
         </section>

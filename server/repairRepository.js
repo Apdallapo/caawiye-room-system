@@ -52,8 +52,9 @@ function toRepair(row, historyRows, accessories) {
     category: row.category,
     issue: row.issue,
     description: row.description,
-    technician: row.technician,
+    technician: row.assigned_user_name || row.technician,
     technicianUserId: row.technician_user_id ?? null,
+    technicianPhone: row.assigned_user_phone || "",
     status: row.status,
     receivedAt: row.received_at,
     updatedAt: row.updated_at,
@@ -189,20 +190,36 @@ export function createRepairRepository(database, fixtures = []) {
     WHERE repair_id = ?
     ORDER BY id
   `);
-  const getByTicket = database.prepare("SELECT * FROM repair_tickets WHERE ticket = ?");
+  const getByTicket = database.prepare(`
+    SELECT r.*, u.name AS assigned_user_name, u.phone AS assigned_user_phone
+    FROM repair_tickets r
+    LEFT JOIN users u ON u.id = r.technician_user_id
+    WHERE r.ticket = ?
+  `);
 
   function withHistory(row) {
     return row ? toRepair(row, getHistory.all(row.id), getAccessories.all(row.id)) : null;
   }
 
   function list() {
-    return database.prepare("SELECT * FROM repair_tickets ORDER BY received_at DESC, id DESC")
+    return database.prepare(`
+      SELECT r.*, u.name AS assigned_user_name, u.phone AS assigned_user_phone
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      ORDER BY r.received_at DESC, r.id DESC
+    `)
       .all().map(withHistory);
   }
 
   function listRecent(limit = 7) {
     const boundedLimit = Math.min(Math.max(Number(limit) || 7, 1), 100);
-    return database.prepare("SELECT * FROM repair_tickets ORDER BY received_at DESC, id DESC LIMIT ?")
+    return database.prepare(`
+      SELECT r.*, u.name AS assigned_user_name, u.phone AS assigned_user_phone
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      ORDER BY r.received_at DESC, r.id DESC
+      LIMIT ?
+    `)
       .all(boundedLimit).map(withHistory);
   }
 
@@ -224,10 +241,12 @@ export function createRepairRepository(database, fixtures = []) {
 
   function getLatestForComputer(computerId) {
     const row = database.prepare(`
-      SELECT ticket, status, issue, category, received_at, updated_at, returned_at
-      FROM repair_tickets
-      WHERE computer_record_id = ?
-      ORDER BY received_at DESC, id DESC
+      SELECT r.ticket, r.status, r.issue, r.category, r.received_at, r.updated_at, r.returned_at,
+        COALESCE(u.name, r.technician) AS technician, u.phone AS technicianPhone
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      WHERE r.computer_record_id = ?
+      ORDER BY r.received_at DESC, r.id DESC
       LIMIT 1
     `).get(computerId);
     return row ? {
@@ -237,7 +256,9 @@ export function createRepairRepository(database, fixtures = []) {
       category: row.category,
       receivedAt: row.received_at,
       updatedAt: row.updated_at,
-      returnedAt: row.returned_at ?? null
+      returnedAt: row.returned_at ?? null,
+      technician: row.technician,
+      technicianPhone: row.technicianPhone || ""
     } : null;
   }
 
@@ -249,7 +270,6 @@ export function createRepairRepository(database, fixtures = []) {
       category: validateText(input.category, "Category", 40),
       issue: validateText(input.issue, "Issue summary", 180),
       description: validateText(input.description, "Issue details", 2000),
-      technician: validateText(input.technician, "Technician", 120, { required: false }) || "Unassigned"
     };
     const accessories = validateAccessories(input.accessories);
     if (!categories.has(repair.category)) throw inputError("Category is not supported.");
@@ -258,21 +278,19 @@ export function createRepairRepository(database, fixtures = []) {
     const technicianUserId = input.technicianUserId == null || input.technicianUserId === ""
       ? null
       : validateRecordId(input.technicianUserId, "Assigned technician");
+    if (technicianUserId === null) throw inputError("Assign this repair to an administrator or technician.");
     if ((studentRecordId === null) !== (computerRecordId === null)) {
       throw inputError("A student and its registered computer must be selected together.");
     }
     const receivedAt = now.toISOString();
 
     const insert = database.transaction(() => {
-      let technician = repair.technician;
-      if (technicianUserId !== null) {
-        const assignedUser = database.prepare(`
-          SELECT name FROM users
-          WHERE id = ? AND role IN ('admin', 'technician') AND active = 1
-        `).get(technicianUserId);
-        if (!assignedUser) throw inputError("Choose an active administrator or technician account.");
-        technician = assignedUser.name;
-      }
+      const assignedUser = database.prepare(`
+        SELECT name FROM users
+        WHERE id = ? AND role IN ('admin', 'technician') AND active = 1 AND trim(phone) <> ''
+      `).get(technicianUserId);
+      if (!assignedUser) throw inputError("Choose an active administrator or technician with a phone number.");
+      const technician = assignedUser.name;
       const year = now.getUTCFullYear();
       const previous = database.prepare(`
         SELECT MAX(CAST(substr(ticket, 9) AS INTEGER)) AS number
@@ -328,6 +346,25 @@ export function createRepairRepository(database, fixtures = []) {
       studentRecordId: studentId,
       computerRecordId: computerId
     }, now);
+  }
+
+  function assign(ticket, technicianUserId, now = new Date()) {
+    const assigneeId = validateRecordId(technicianUserId, "Assigned staff account");
+    const assignedUser = database.prepare(`
+      SELECT name FROM users
+      WHERE id = ? AND role IN ('admin', 'technician') AND active = 1 AND trim(phone) <> ''
+    `).get(assigneeId);
+    if (!assignedUser) throw inputError("Choose an active administrator or technician with a phone number.");
+    if (!getByTicket.get(ticket)) {
+      const error = new Error(`Repair ticket "${ticket}" was not found.`);
+      error.statusCode = 404;
+      throw error;
+    }
+    database.prepare(`
+      UPDATE repair_tickets SET technician = ?, technician_user_id = ?, updated_at = ?
+      WHERE ticket = ?
+    `).run(assignedUser.name, assigneeId, now.toISOString(), ticket);
+    return withHistory(getByTicket.get(ticket));
   }
 
   function changeStatus(ticket, nextStatus, note = "Status updated by admin.", now = new Date()) {
@@ -403,7 +440,10 @@ export function createRepairRepository(database, fixtures = []) {
     return { deleted: true, ticket: ticketNumber };
   }
 
-  return { list, listRecent, getSummary, get, getLatestForComputer, create, createFromRecords, changeStatus, markReturned, deleteRepair };
+  return {
+    list, listRecent, getSummary, get, getLatestForComputer, create, createFromRecords, assign,
+    changeStatus, markReturned, deleteRepair
+  };
 }
 
 export function removeFixtureRepairs(database, fixtures) {

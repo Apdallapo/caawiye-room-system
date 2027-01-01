@@ -16,7 +16,11 @@ export async function runPostgresMigrations(database) {
           applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
-      const files = ["001_initial_schema.sql", "002_customer_student_links.sql"];
+      const files = [
+        "001_initial_schema.sql",
+        "002_customer_student_links.sql",
+        "003_staff_phone.sql"
+      ];
       for (const file of files) {
         const alreadyApplied = await client.query(
           "SELECT 1 FROM schema_migrations WHERE version = $1",

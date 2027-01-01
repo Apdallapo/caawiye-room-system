@@ -63,6 +63,7 @@ test("production security headers, secure cookies, and same-origin mutation chec
   const setupInput = {
     name: "System Admin",
     email: "admin@example.test",
+    phone: "+252 61 555 0001",
     password: "system-admin-password-123"
   };
   assert.equal((await request(base, "/auth/setup", {
@@ -102,6 +103,148 @@ function sessionCookie(response) {
   return cookie.split(";", 1)[0];
 }
 
+test("repairs always use an allowed staff assignee and customers see assigned contact details", async t => {
+  const base = await startTestServer(t, { seedRepairs: false });
+  const setup = await request(base, "/auth/setup", {
+    method: "POST",
+    body: {
+      name: "System Admin",
+      email: "admin@example.test",
+      phone: "+252 61 555 0001",
+      password: "system-admin-password-123"
+    }
+  });
+  const adminCookie = sessionCookie(setup);
+  const admin = (await setup.json()).user;
+  const secondAdminResponse = await request(base, "/users", {
+    method: "POST",
+    cookie: adminCookie,
+    body: {
+      name: "Other Admin",
+      email: "other-admin@example.test",
+      phone: "+252 61 555 0002",
+      password: "other-admin-password-123",
+      role: "admin"
+    }
+  });
+  const secondAdmin = await secondAdminResponse.json();
+  const technicianResponse = await request(base, "/users", {
+    method: "POST",
+    cookie: adminCookie,
+    body: {
+      name: "Repair Technician",
+      email: "tech@example.test",
+      phone: "+252 61 555 0101",
+      password: "technician-password-123",
+      role: "technician"
+    }
+  });
+  const technician = await technicianResponse.json();
+  const assignees = await request(base, "/repair-assignees", { cookie: adminCookie }).then(response => response.json());
+  assert.deepEqual(assignees.map(({ id, role }) => [id, role]).sort((left, right) => left[0] - right[0]), [
+    [admin.id, "admin"],
+    [technician.id, "technician"]
+  ]);
+
+  const faculty = await request(base, "/faculties", {
+    method: "POST", cookie: adminCookie, body: { name: "Assignment Faculty" }
+  }).then(response => response.json());
+  const department = await request(base, "/departments", {
+    method: "POST", cookie: adminCookie,
+    body: { facultyId: faculty.id, name: "Assignment Department" }
+  }).then(response => response.json());
+  const student = await request(base, "/students", {
+    method: "POST", cookie: adminCookie,
+    body: {
+      studentId: "ASSIGN-001",
+      fullName: "Assignment Student",
+      facultyId: faculty.id,
+      departmentId: department.id,
+      phone: "+252 61 555 2001",
+      semester: "Semester 1"
+    }
+  }).then(response => response.json());
+  const computer = await request(base, "/computers", {
+    method: "POST", cookie: adminCookie,
+    body: { studentId: student.id, computerType: "Laptop", brand: "Dell", color: "Black" }
+  }).then(response => response.json());
+  const tracking = await request(base, `/computers/${computer.id}/tracking-id`, {
+    method: "POST", cookie: adminCookie
+  }).then(response => response.json());
+
+  const adminRepairResponse = await request(base, "/repairs", {
+    method: "POST", cookie: adminCookie,
+    body: {
+      studentRecordId: student.id,
+      computerRecordId: computer.id,
+      category: "Hardware",
+      issue: "Admin assignment",
+      description: "Defaults to the creating administrator."
+    }
+  });
+  const adminRepair = await adminRepairResponse.json();
+  assert.equal(adminRepair.technicianUserId, admin.id);
+  assert.equal(adminRepair.technician, "System Admin");
+  const repairAssignedToOtherAdmin = await request(base, "/repairs", {
+    method: "POST", cookie: adminCookie,
+    body: {
+      studentRecordId: student.id,
+      computerRecordId: computer.id,
+      category: "Hardware",
+      issue: "Other admin assignment",
+      description: "An administrator cannot assign to another administrator.",
+      technicianUserId: secondAdmin.id
+    }
+  });
+  assert.equal(repairAssignedToOtherAdmin.status, 400);
+
+  const reassignedResponse = await request(base, `/repairs/${adminRepair.ticket}/assignee`, {
+    method: "PATCH", cookie: adminCookie,
+    body: { technicianUserId: technician.id }
+  });
+  const reassigned = await reassignedResponse.json();
+  assert.equal(reassignedResponse.status, 200);
+  assert.equal(reassigned.technicianUserId, technician.id);
+  assert.equal(reassigned.technicianPhone, "+252 61 555 0101");
+  assert.equal((await request(base, `/repairs/${adminRepair.ticket}/assignee`, {
+    method: "PATCH", cookie: adminCookie,
+    body: { technicianUserId: secondAdmin.id }
+  })).status, 400);
+
+  const technicianLogin = await request(base, "/auth/login", {
+    method: "POST", body: { email: technician.email, password: "technician-password-123" }
+  });
+  const technicianCookie = sessionCookie(technicianLogin);
+  const technicianRepairResponse = await request(base, "/repairs", {
+    method: "POST", cookie: technicianCookie,
+    body: {
+      studentRecordId: student.id,
+      computerRecordId: computer.id,
+      category: "Software",
+      issue: "Technician assignment",
+      description: "A technician cannot choose another assignee.",
+      technicianUserId: secondAdmin.id
+    }
+  });
+  const technicianRepair = await technicianRepairResponse.json();
+  assert.equal(technicianRepairResponse.status, 201);
+  assert.equal(technicianRepair.technicianUserId, technician.id);
+  assert.equal(technicianRepair.technician, "Repair Technician");
+  assert.equal((await request(base, `/repairs/${technicianRepair.ticket}/assignee`, {
+    method: "PATCH", cookie: technicianCookie,
+    body: { technicianUserId: admin.id }
+  })).status, 403);
+
+  const customerSignup = await request(base, "/customer-auth/signup", {
+    method: "POST", body: { username: "assignment-customer", password: "1234" }
+  });
+  const customerView = await request(base, "/customer/tracking", {
+    method: "POST", cookie: sessionCookie(customerSignup), body: { code: tracking.trackingCode }
+  }).then(response => response.json());
+  assert.equal(customerView.repair.technician, "Repair Technician");
+  assert.equal(customerView.repair.technicianPhone, "+252 61 555 0101");
+});
+
 test("API requires sign-in, enforces roles, and invalidates logged-out sessions", async t => {
   const base = await startTestServer(t);
 
@@ -115,7 +258,7 @@ test("API requires sign-in, enforces roles, and invalidates logged-out sessions"
 
   const setupResponse = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   assert.equal(setupResponse.status, 201);
   const adminCookie = sessionCookie(setupResponse);
@@ -125,13 +268,13 @@ test("API requires sign-in, enforces roles, and invalidates logged-out sessions"
   assert.equal((await request(base, "/users", { cookie: adminCookie }).then(response => response.json())).length, 1);
   assert.equal((await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "Second Admin", email: "second@example.test", password: "second-admin-password-123" }
+    body: { name: "Second Admin", email: "second@example.test", phone: "+252 61 555 0002", password: "second-admin-password-123" }
   })).status, 409);
 
   const secondAdminResponse = await request(base, "/users", {
     method: "POST",
     cookie: adminCookie,
-    body: { name: "Second Super Admin", email: "second@example.test", password: "second-admin-password-123", role: "admin" }
+    body: { name: "Second Super Admin", email: "second@example.test", phone: "+252 61 555 0002", password: "second-admin-password-123", role: "admin" }
   });
   assert.equal(secondAdminResponse.status, 201);
   const secondAdminLogin = await request(base, "/auth/login", {
@@ -143,13 +286,13 @@ test("API requires sign-in, enforces roles, and invalidates logged-out sessions"
   assert.equal((await request(base, "/users", {
     method: "POST",
     cookie: secondAdminCookie,
-    body: { name: "Third Admin", email: "third@example.test", password: "third-admin-password-123", role: "admin" }
+    body: { name: "Third Admin", email: "third@example.test", phone: "+252 61 555 0003", password: "third-admin-password-123", role: "admin" }
   })).status, 409);
 
   const technicianResponse = await request(base, "/users", {
     method: "POST",
     cookie: adminCookie,
-    body: { name: "Repair Technician", email: "tech@example.test", password: "technician-password-123", role: "technician" }
+    body: { name: "Repair Technician", email: "tech@example.test", phone: "+252 61 555 0101", password: "technician-password-123", role: "technician" }
   });
   assert.equal(technicianResponse.status, 201);
   const technicianLogin = await request(base, "/auth/login", {
@@ -229,7 +372,7 @@ test("Super Admins can permanently delete records after linked records are handl
   const base = await startTestServer(t, { seedRepairs: false });
   const setup = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   const adminCookie = sessionCookie(setup);
   const faculty = await request(base, "/faculties", {
@@ -293,14 +436,14 @@ test("Super Admins manage staff and customer accounts with lockout protection", 
   const base = await startTestServer(t, { seedRepairs: false });
   const setup = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   const adminCookie = sessionCookie(setup);
   const admin = (await setup.json()).user;
   const staffResponse = await request(base, "/users", {
     method: "POST",
     cookie: adminCookie,
-    body: { name: "Repair Technician", email: "tech@example.test", password: "technician-password-123", role: "technician" }
+    body: { name: "Repair Technician", email: "tech@example.test", phone: "+252 61 555 0101", password: "technician-password-123", role: "technician" }
   });
   const staff = await staffResponse.json();
   const staffLogin = await request(base, "/auth/login", {
@@ -391,7 +534,7 @@ test("Super Admins manage staff and customer accounts with lockout protection", 
   const secondAdmin = await request(base, "/users", {
     method: "POST",
     cookie: adminCookie,
-    body: { name: "Second Admin", email: "admin2@example.test", password: "another-admin-password", role: "admin" }
+    body: { name: "Second Admin", email: "admin2@example.test", phone: "+252 61 555 0002", password: "another-admin-password", role: "admin" }
   }).then(response => response.json());
   assert.equal((await request(base, `/users/${secondAdmin.id}`, {
     method: "PATCH",
@@ -438,7 +581,7 @@ test("successful sign-in and sign-out cycles do not trigger the sign-in rate lim
   const base = await startTestServer(t);
   const setup = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   assert.equal(setup.status, 201);
 
@@ -461,7 +604,7 @@ test("computer registration creates linked students and dashboard totals match f
   const base = await startTestServer(t, { seedRepairs: false });
   const setup = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   const adminCookie = sessionCookie(setup);
 
@@ -616,6 +759,8 @@ test("computer registration creates linked students and dashboard totals match f
   assert.equal(customerView.computer.computerType, "Laptop");
   assert.equal(customerView.repair.ticket, savedRepair.ticket);
   assert.equal(customerView.repair.status, "Received");
+  assert.equal(customerView.repair.technician, "System Admin");
+  assert.equal(customerView.repair.technicianPhone, "+252 61 555 0001");
   assert.equal("studentId" in customerView.student, false);
   assert.equal("phone" in customerView.student, false);
   assert.equal((await request(base, "/customer/tracking", {
@@ -698,7 +843,7 @@ test("admin reports summarize linked records, honor date filters, and reject non
   const base = await startTestServer(t, { seedRepairs: false });
   const setup = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   const adminCookie = sessionCookie(setup);
   assert.equal((await request(base, "/reports")).status, 401);
@@ -768,18 +913,18 @@ test("admin reports summarize linked records, honor date filters, and reject non
   assert.equal(report.mostRepairedComputers[0].repairCount, 2);
   assert.equal(report.monthlyRepairTrend.reduce((sum, row) => sum + row.total, 0), 3);
   assert.equal(report.repairCategories[0].total, 3);
-  assert.equal(report.technicianBreakdown[0].technician, "Unassigned");
+  assert.equal(report.technicianBreakdown[0].technician, "System Admin");
   assert.equal(report.technicianBreakdown[0].total, 3);
   assert.equal(report.issueBreakdown[0].total, 3);
   assert.equal(report.backlog.total, 3);
   const searchResults = await request(base,
-    "/reports?faculty=Reports%20Faculty&department=Reports%20Department&student=REPORTS-1&computer=Dell&technician=Unassigned&issue=Report%20test&backlog=Reports%20Student",
+    "/reports?faculty=Reports%20Faculty&department=Reports%20Department&student=REPORTS-1&computer=Dell&technician=System%20Admin&issue=Report%20test&backlog=Reports%20Student",
     { cookie: adminCookie }).then(response => response.json());
   assert.equal(searchResults.facultyBreakdown[0].name, "Reports Faculty");
   assert.equal(searchResults.departmentBreakdown[0].name, "Reports Department");
   assert.equal(searchResults.mostRepairedStudents[0].studentName, "Reports Student");
   assert.equal(searchResults.mostRepairedComputers[0].brand, "Dell");
-  assert.equal(searchResults.technicianBreakdown[0].technician, "Unassigned");
+  assert.equal(searchResults.technicianBreakdown[0].technician, "System Admin");
   assert.equal(searchResults.issueBreakdown[0].issue, "Report test issue");
   assert.equal(searchResults.backlog.oldestTickets.length, 3);
   assert.equal((await request(base, `/reports?student=${"x".repeat(161)}`, { cookie: adminCookie })).status, 400);
@@ -810,7 +955,7 @@ test("institution records persist, validate relationships, and enforce role acce
   const base = await startTestServer(t);
   const setup = await request(base, "/auth/setup", {
     method: "POST",
-    body: { name: "System Admin", email: "admin@example.test", password: "system-admin-password-123" }
+    body: { name: "System Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "system-admin-password-123" }
   });
   const adminCookie = sessionCookie(setup);
   const adminUser = (await setup.json()).user;
@@ -869,8 +1014,7 @@ test("institution records persist, validate relationships, and enforce role acce
       computerRecordId: computer.id,
       category: "Hardware",
       issue: "Screen problem",
-      description: "Screen flickers after startup",
-      technician: "Repair Technician"
+      description: "Screen flickers after startup"
     }
   });
   assert.equal(linkedRepairResponse.status, 201);
@@ -879,6 +1023,8 @@ test("institution records persist, validate relationships, and enforce role acce
   assert.equal(linkedRepair.computerRecordId, computer.id);
   assert.equal(linkedRepair.student, student.fullName);
   assert.match(linkedRepair.computer, /^COMP-0001/);
+  assert.equal(linkedRepair.technician, "System Admin");
+  assert.equal(linkedRepair.technicianPhone, "+252 61 555 0001");
 
   const secondStudent = await request(base, "/students", {
     method: "POST", cookie: adminCookie,
@@ -891,8 +1037,7 @@ test("institution records persist, validate relationships, and enforce role acce
       computerRecordId: computer.id,
       category: "Hardware",
       issue: "Screen problem",
-      description: "Screen flickers after startup",
-      technician: "Repair Technician"
+      description: "Screen flickers after startup"
     }
   });
   assert.equal(mismatchedComputer.status, 400);
@@ -905,7 +1050,7 @@ test("institution records persist, validate relationships, and enforce role acce
 
   const technicianCreatedResponse = await request(base, "/users", {
     method: "POST", cookie: adminCookie,
-    body: { name: "Repair Technician", email: "tech@example.test", password: "technician-password-123", role: "technician" }
+    body: { name: "Repair Technician", email: "tech@example.test", phone: "+252 61 555 0101", password: "technician-password-123", role: "technician" }
   });
   assert.equal(technicianCreatedResponse.status, 201);
   const technicianCreated = await technicianCreatedResponse.json();
@@ -1012,7 +1157,8 @@ test("institution records persist, validate relationships, and enforce role acce
       technicianUserId: 99999
     }
   });
-  assert.equal(invalidAssignment.status, 400);
+  assert.equal(invalidAssignment.status, 201);
+  assert.equal((await invalidAssignment.json()).technicianUserId, technicianCreated.id);
 
   assert.equal((await request(base, `/faculties/${faculty.id}`, {
     method: "PATCH", cookie: adminCookie, body: { name: "Engineering", active: false }

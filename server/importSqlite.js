@@ -157,6 +157,7 @@ try {
     id: row.id,
     name: row.name,
     email: row.email,
+    phone: row.phone ?? "",
     password_hash: row.password_hash,
     role: row.role,
     active: bool(row.active ?? 1),
@@ -200,7 +201,7 @@ try {
   } else {
     await target.transaction(async () => {
       await insertRows("users",
-        ["id", "name", "email", "password_hash", "role", "active", "created_at"], users);
+        ["id", "name", "email", "phone", "password_hash", "role", "active", "created_at"], users);
       await insertRows("customer_accounts",
         ["id", "name", "email", "password_hash", "active", "created_at"], customers);
       await insertRows("faculties", ["id", "name", "active", "created_at"], faculties);

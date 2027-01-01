@@ -50,8 +50,9 @@ function toRepair(row, historyRows, accessories) {
     category: row.category,
     issue: row.issue,
     description: row.description,
-    technician: row.technician,
+    technician: row.assigned_user_name || row.technician,
     technicianUserId: row.technician_user_id ?? null,
+    technicianPhone: row.assigned_user_phone || "",
     status: row.status,
     receivedAt: row.received_at,
     updatedAt: row.updated_at,
@@ -82,23 +83,34 @@ export function createPostgresRepairRepository(database) {
   }
 
   async function getByTicket(ticket) {
-    const { rows } = await database.query("SELECT * FROM repair_tickets WHERE ticket = $1", [ticket]);
+    const { rows } = await database.query(`
+      SELECT r.*, u.name AS assigned_user_name, u.phone AS assigned_user_phone
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      WHERE r.ticket = $1
+    `, [ticket]);
     return rows[0] || null;
   }
 
   async function list() {
-    const { rows } = await database.query(
-      "SELECT * FROM repair_tickets ORDER BY received_at DESC, id DESC"
-    );
+    const { rows } = await database.query(`
+      SELECT r.*, u.name AS assigned_user_name, u.phone AS assigned_user_phone
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      ORDER BY r.received_at DESC, r.id DESC
+    `);
     return Promise.all(rows.map(withHistory));
   }
 
   async function listRecent(limit = 7) {
     const boundedLimit = Math.min(Math.max(Number(limit) || 7, 1), 100);
-    const { rows } = await database.query(
-      "SELECT * FROM repair_tickets ORDER BY received_at DESC, id DESC LIMIT $1",
-      [boundedLimit]
-    );
+    const { rows } = await database.query(`
+      SELECT r.*, u.name AS assigned_user_name, u.phone AS assigned_user_phone
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      ORDER BY r.received_at DESC, r.id DESC
+      LIMIT $1
+    `, [boundedLimit]);
     return Promise.all(rows.map(withHistory));
   }
 
@@ -120,10 +132,12 @@ export function createPostgresRepairRepository(database) {
 
   async function getLatestForComputer(computerId) {
     const { rows } = await database.query(`
-      SELECT ticket, status, issue, category, received_at, updated_at, returned_at
-      FROM repair_tickets
-      WHERE computer_record_id = $1
-      ORDER BY received_at DESC, id DESC
+      SELECT r.ticket, r.status, r.issue, r.category, r.received_at, r.updated_at, r.returned_at,
+        COALESCE(u.name, r.technician) AS technician, u.phone AS "technicianPhone"
+      FROM repair_tickets r
+      LEFT JOIN users u ON u.id = r.technician_user_id
+      WHERE r.computer_record_id = $1
+      ORDER BY r.received_at DESC, r.id DESC
       LIMIT 1
     `, [computerId]);
     const row = rows[0];
@@ -134,7 +148,9 @@ export function createPostgresRepairRepository(database) {
       category: row.category,
       receivedAt: row.received_at,
       updatedAt: row.updated_at,
-      returnedAt: row.returned_at ?? null
+      returnedAt: row.returned_at ?? null,
+      technician: row.technician,
+      technicianPhone: row.technicianPhone || ""
     } : null;
   }
 
@@ -171,8 +187,7 @@ export function createPostgresRepairRepository(database) {
       computer: validateText(input.computer, "Computer asset", 80),
       category: validateText(input.category, "Category", 40),
       issue: validateText(input.issue, "Issue summary", 180),
-      description: validateText(input.description, "Issue details", 2000),
-      technician: validateText(input.technician, "Technician", 120, { required: false }) || "Unassigned"
+      description: validateText(input.description, "Issue details", 2000)
     };
     const accessories = validateAccessories(input.accessories);
     if (!categories.has(repair.category)) throw inputError("Category is not supported.");
@@ -181,21 +196,19 @@ export function createPostgresRepairRepository(database) {
     const technicianUserId = input.technicianUserId == null || input.technicianUserId === ""
       ? null
       : validateRecordId(input.technicianUserId, "Assigned technician");
+    if (technicianUserId === null) throw inputError("Assign this repair to an administrator or technician.");
     if ((studentRecordId === null) !== (computerRecordId === null)) {
       throw inputError("A student and its registered computer must be selected together.");
     }
     const receivedAt = now.toISOString();
 
     return database.transaction(async () => {
-      let technician = repair.technician;
-      if (technicianUserId !== null) {
-        const { rows } = await database.query(`
-          SELECT name FROM users
-          WHERE id = $1 AND role IN ('admin', 'technician') AND active = TRUE
-        `, [technicianUserId]);
-        if (!rows[0]) throw inputError("Choose an active administrator or technician account.");
-        technician = rows[0].name;
-      }
+      const { rows: assignedUsers } = await database.query(`
+        SELECT name FROM users
+        WHERE id = $1 AND role IN ('admin', 'technician') AND active = TRUE AND BTRIM(phone) <> ''
+      `, [technicianUserId]);
+      if (!assignedUsers[0]) throw inputError("Choose an active administrator or technician with a phone number.");
+      const technician = assignedUsers[0].name;
       const year = now.getUTCFullYear();
       const number = await allocateTicketNumber(year);
       const ticket = `CR-${year}-${String(number).padStart(4, "0")}`;
@@ -248,6 +261,30 @@ export function createPostgresRepairRepository(database) {
       studentRecordId: studentId,
       computerRecordId: computerId
     }, now);
+  }
+
+  async function assign(ticket, technicianUserId, now = new Date()) {
+    const assigneeId = validateRecordId(technicianUserId, "Assigned staff account");
+    return database.transaction(async () => {
+      const { rows: assignedUsers } = await database.query(`
+        SELECT name FROM users
+        WHERE id = $1 AND role IN ('admin', 'technician') AND active = TRUE AND BTRIM(phone) <> ''
+      `, [assigneeId]);
+      if (!assignedUsers[0]) {
+        throw inputError("Choose an active administrator or technician with a phone number.");
+      }
+      const { rowCount } = await database.query(`
+        UPDATE repair_tickets
+        SET technician = $1, technician_user_id = $2, updated_at = $3
+        WHERE ticket = $4
+      `, [assignedUsers[0].name, assigneeId, now.toISOString(), ticket]);
+      if (!rowCount) {
+        const error = new Error(`Repair ticket "${ticket}" was not found.`);
+        error.statusCode = 404;
+        throw error;
+      }
+      return withHistory(await getByTicket(ticket));
+    });
   }
 
   async function changeStatus(ticket, nextStatus, note = "Status updated by admin.", now = new Date()) {
@@ -330,7 +367,7 @@ export function createPostgresRepairRepository(database) {
   }
 
   return {
-    list, listRecent, getSummary, get, getLatestForComputer, create, createFromRecords,
+    list, listRecent, getSummary, get, getLatestForComputer, create, createFromRecords, assign,
     changeStatus, markReturned, deleteRepair
   };
 }

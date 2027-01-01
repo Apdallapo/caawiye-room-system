@@ -14,13 +14,18 @@ const newRepair = {
   category: "Hardware",
   issue: "Broken keyboard",
   description: "Several keys do not respond.",
-  technician: "ali"
+  technicianUserId: 1
 };
 
 function createTestRepository(t) {
   const database = new Database(":memory:");
   t.after(() => database.close());
-  return createRepairRepository(database);
+  const repository = createRepairRepository(database);
+  database.prepare(`
+    INSERT INTO users (name, email, phone, password_hash, role, created_at)
+    VALUES ('Repair Admin', 'repair-admin@example.test', '+252 61 555 0001', 'test-hash', 'admin', '2026-12-28')
+  `).run();
+  return repository;
 }
 
 test("creating a repair generates its number and initial history in SQLite", t => {
@@ -63,6 +68,10 @@ test("tickets and status history persist after reopening the SQLite database", t
     rmSync(directory, { recursive: true, force: true });
   });
   let repository = createRepairRepository(database);
+  database.prepare(`
+    INSERT INTO users (name, email, phone, password_hash, role, created_at)
+    VALUES ('Repair Admin', 'repair-admin@example.test', '+252 61 555 0001', 'test-hash', 'admin', '2026-12-28')
+  `).run();
   const created = repository.create({
     ...newRepair,
     accessories: [
@@ -141,6 +150,14 @@ test("legacy repair tickets migrate relationships and preserve customer pickup o
   assert.equal(restored.computerRecordId, null);
   assert.equal(restored.technicianUserId, null);
   assert.equal(restored.statusHistory[0].note, "Original record");
+  const staffId = database.prepare(`
+    INSERT INTO users (name, email, phone, password_hash, role, created_at)
+    VALUES ('Legacy Assignee', 'legacy-assignee@example.test', '+252 61 555 0042', 'test-hash', 'technician', '2026-12-28')
+  `).run().lastInsertRowid;
+  const assignedLegacy = repository.assign(restored.ticket, staffId);
+  assert.equal(assignedLegacy.technicianUserId, staffId);
+  assert.equal(assignedLegacy.technician, "Legacy Assignee");
+  assert.equal(assignedLegacy.technicianPhone, "+252 61 555 0042");
   assert.equal(pickedUp.status, "Unrepairable");
   assert.equal(pickedUp.returnedAt, "2026-12-28T13:00:00.000Z");
   assert.deepEqual(pickedUp.statusHistory.map(entry => entry.status), ["Received", "In Progress", "Unrepairable"]);
@@ -150,6 +167,10 @@ test("demo cleanup removes only matching fixtures and preserves real tickets", t
   const database = new Database(":memory:");
   t.after(() => database.close());
   const repository = createRepairRepository(database, initialRepairs);
+  database.prepare(`
+    INSERT INTO users (name, email, phone, password_hash, role, created_at)
+    VALUES ('Repair Admin', 'repair-admin@example.test', '+252 61 555 0001', 'test-hash', 'admin', '2026-12-28')
+  `).run();
   const realRepair = repository.create({
     ...newRepair,
     student: "Actual Student",
@@ -172,6 +193,7 @@ test("invalid status transitions and invalid repair input are rejected", t => {
   });
   assert.throws(() => repository.create({ ...newRepair, issue: " " }), /Issue summary is required/);
   assert.throws(() => repository.create({ ...newRepair, category: "Other" }), /Category is not supported/);
+  assert.throws(() => repository.create({ ...newRepair, technicianUserId: null }), /Assign this repair to an administrator or technician/);
   assert.throws(() => repository.create({
     ...newRepair,
     accessories: [{ type: "Charger" }]

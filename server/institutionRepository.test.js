@@ -4,6 +4,13 @@ import Database from "better-sqlite3";
 import { createInstitutionRepository } from "./institutionRepository.js";
 import { createRepairRepository } from "./repairRepository.js";
 
+function createTestAssignee(database) {
+  return Number(database.prepare(`
+    INSERT INTO users (name, email, phone, password_hash, role, created_at)
+    VALUES ('Reports Admin', 'reports-admin@example.test', '+252 61 555 0001', 'test-hash', 'admin', '2026-12-28')
+  `).run().lastInsertRowid);
+}
+
 test("existing computers can receive private tracking IDs without exposing the ID in listings", t => {
   const database = new Database(":memory:");
   t.after(() => database.close());
@@ -112,6 +119,7 @@ test("reports rank ten organizations, students, and computers and search beyond 
   t.after(() => database.close());
   const institution = createInstitutionRepository(database);
   const repairs = createRepairRepository(database, []);
+  const technicianUserId = createTestAssignee(database);
   const faculty = institution.createFaculty({ name: "Reports Faculty" });
   const department = institution.createDepartment({ facultyId: faculty.id, name: "Reports Department" });
   const createStudentComputer = (index, fullName, studentId, brand) => {
@@ -136,7 +144,8 @@ test("reports rank ten organizations, students, and computers and search beyond 
     computerRecordId: computer.id,
     category: "Hardware",
     issue: "Report ranking test",
-    description: "Test-only repair."
+    description: "Test-only repair.",
+    technicianUserId
   });
 
   const primary = createStudentComputer(1, "Primary Reports Student", "REPORT-PRIMARY", "Dell");
@@ -187,7 +196,7 @@ test("reports rank ten organizations, students, and computers and search beyond 
   assert.ok(report.monthlyRepairTrend.length <= 12);
   assert.equal(report.repairCategories[0].category, "Hardware");
   assert.equal(report.repairCategories[0].total, 12);
-  assert.equal(report.technicianBreakdown[0].technician, "Unassigned");
+  assert.equal(report.technicianBreakdown[0].technician, "Reports Admin");
   assert.equal(report.technicianBreakdown[0].total, 12);
   assert.equal(report.issueBreakdown[0].issue, "Report ranking test");
   assert.equal(report.issueBreakdown[0].total, 12);
@@ -239,13 +248,15 @@ test("deletion blocks linked records and succeeds after dependencies are removed
     color: "Black"
   });
   const repairs = createRepairRepository(database);
+  const technicianUserId = createTestAssignee(database);
   const repair = repairs.createFromRecords({
     studentRecordId: student.id,
     computerRecordId: computer.id,
     category: "Hardware",
     issue: "Broken keyboard",
     description: "Several keys do not respond.",
-    accessories: [{ type: "Bag", color: "Black" }]
+    accessories: [{ type: "Bag", color: "Black" }],
+    technicianUserId
   });
 
   assert.throws(() => institution.deleteFaculty(faculty.id), { statusCode: 409 });

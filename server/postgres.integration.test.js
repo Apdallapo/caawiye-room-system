@@ -70,10 +70,24 @@ test("PostgreSQL migrations, API roles, records, transactions and sessions", {
 
   const setup = await send(base, "/auth/setup", {
     method: "POST",
-    body: { name: "Test Admin", email: "admin@example.test", password: "postgres-admin-password-123" }
+    body: { name: "Test Admin", email: "admin@example.test", phone: "+252 61 555 0001", password: "postgres-admin-password-123" }
   });
   assert.equal(setup.status, 201);
   const adminCookie = sessionCookie(setup);
+  const adminAccount = (await send(base, "/users", { cookie: adminCookie }).then(response => response.json()))
+    .find(account => account.role === "admin");
+  assert.equal(adminAccount.phone, "+252 61 555 0001");
+  const technician = await send(base, "/users", {
+    method: "POST",
+    cookie: adminCookie,
+    body: {
+      name: "Integration Technician",
+      email: "technician@example.test",
+      phone: "+252 61 555 0101",
+      password: "postgres-technician-password-123",
+      role: "technician"
+    }
+  }).then(response => response.json());
 
   const faculty = await send(base, "/faculties", {
     method: "POST",
@@ -138,6 +152,13 @@ test("PostgreSQL migrations, API roles, records, transactions and sessions", {
   }).then(response => response.json());
   assert.equal(repair.ticket, `CR-${new Date().getUTCFullYear()}-0001`);
   assert.equal(repair.accessories.length, 1);
+  const reassignedRepair = await send(base, `/repairs/${repair.ticket}/assignee`, {
+    method: "PATCH",
+    cookie: adminCookie,
+    body: { technicianUserId: technician.id }
+  }).then(response => response.json());
+  assert.equal(reassignedRepair.technician, "Integration Technician");
+  assert.equal(reassignedRepair.technicianPhone, "+252 61 555 0101");
 
   const concurrentRepairs = await Promise.all([1, 2].map(index => send(base, "/repairs", {
     method: "POST",
@@ -178,6 +199,8 @@ test("PostgreSQL migrations, API roles, records, transactions and sessions", {
   const trackingResult = await tracking.json();
   assert.equal(trackingResult.computer.brand, "Example");
   assert.ok(trackingResult.repair);
+  assert.equal(trackingResult.repair.technician, "Test Admin");
+  assert.equal(trackingResult.repair.technicianPhone, "+252 61 555 0001");
   const completedRepair = await send(base, `/repairs/${repair.ticket}`, {
     cookie: adminCookie
   }).then(response => response.json());
