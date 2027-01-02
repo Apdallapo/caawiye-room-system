@@ -9,7 +9,7 @@ import {
 import {
   createCustomerAccount as createCustomerAccountApi, createUser as createUserApi,
   deleteCustomerAccount as deleteCustomerAccountApi, deleteUser as deleteUserApi,
-  getSession, listRepairAssignees, listUsers, login, logout, setupAdmin,
+  getLoginMonitoring, getSession, listRepairAssignees, listUsers, login, logout, setupAdmin,
   updateCustomerAccount as updateCustomerAccountApi, updateUser as updateUserApi
 } from "./authApi.js";
 import { getCustomerComputer, signUpCustomer } from "./customerApi.js";
@@ -351,6 +351,84 @@ function ReportsSection({
   </div>;
 }
 
+function LoginMonitoringSection({ monitoring, loading, t, locale, onRefresh }) {
+  const statistics = monitoring?.statistics;
+  const formatDate = value => value ? new Date(value).toLocaleString(locale) : "—";
+  const formatDuration = milliseconds => {
+    if (milliseconds === null || milliseconds === undefined) return "—";
+    const minutes = Math.floor(milliseconds / 60000);
+    return minutes < 60
+      ? `${minutes} ${t("min")}`
+      : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  };
+  return <div className="reports-page">
+    <section className="panel listing-panel">
+      <div className="panel-heading"><h1>{t("Login Monitoring")}</h1>
+        <button className="primary-action small-action" onClick={onRefresh}>{t("Refresh")}</button>
+      </div>
+      <div className="report-stats">
+        {[
+          ["Registered users", statistics?.totalRegisteredUsers ?? "—"],
+          ["Successful logins", statistics?.totalSuccessfulLoginAttempts ?? "—"],
+          ["Failed login attempts", statistics?.failedLoginAttempts ?? "—"],
+          ["Today", statistics?.dailySuccessfulLogins ?? "—"],
+          ["Last 7 days", statistics?.weeklySuccessfulLogins ?? "—"],
+          ["Last 30 days", statistics?.monthlySuccessfulLogins ?? "—"]
+        ].map(([label, value]) => <article key={label}><span>{t(label)}</span><strong>{value}</strong></article>)}
+      </div>
+    </section>
+    <section className="panel listing-panel">
+      <div className="panel-heading"><h2>{t("Active authenticated sessions")}</h2></div>
+      <div className="table-scroll"><table><thead><tr>
+        {["User", "Role", "Login time", "Last activity", "Session status"].map(label => <th key={label}>{t(label)}</th>)}
+      </tr></thead><tbody>
+        {(monitoring?.activeSessions || []).map(session => <tr key={`${session.userId}-${session.loginAt}`}>
+          <td>{session.userName}</td><td>{t(session.role === "admin" ? "Super Administrator" : session.role)}</td>
+          <td>{formatDate(session.loginAt)}</td><td>{formatDate(session.lastActivityAt)}</td><td>{t(session.status)}</td>
+        </tr>)}
+        {!loading && (monitoring?.activeSessions || []).length === 0 && <tr><td colSpan="5">{t("No active sessions.")}</td></tr>}
+      </tbody></table></div>
+    </section>
+    <section className="panel listing-panel">
+      <div className="panel-heading"><h2>{t("Login counts by user")}</h2></div>
+      <div className="table-scroll"><table><thead><tr>
+        {["User", "Role", "Telephone", "Successful logins", "Failed logins", "Last login"].map(label => <th key={label}>{t(label)}</th>)}
+      </tr></thead><tbody>
+        {(statistics?.loginCountsByUser || []).map(account => <tr key={`${account.role}-${account.id}`}>
+          <td>{account.name}</td><td>{t(account.role === "admin" ? "Super Administrator" : account.role)}</td>
+          <td>{account.phone || "—"}</td><td>{account.successfulLoginCount}</td><td>{account.failedLoginCount}</td>
+          <td>{formatDate(account.lastLoginAt)}</td>
+        </tr>)}
+        {!loading && (statistics?.loginCountsByUser || []).length === 0 && <tr><td colSpan="6">{t("No user accounts to display.")}</td></tr>}
+      </tbody></table></div>
+    </section>
+    <section className="panel listing-panel">
+      <div className="panel-heading"><h2>{t("Most frequent login users")}</h2></div>
+      <div className="table-scroll"><table><thead><tr>{["User", "Telephone", "Successful logins"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead><tbody>
+        {(statistics?.mostFrequentLoginUsers || []).map(account => <tr key={`${account.role}-${account.id}`}>
+          <td>{account.name}</td><td>{account.phone || "—"}</td><td>{account.successfulLoginCount}</td>
+        </tr>)}
+        {!loading && (statistics?.mostFrequentLoginUsers || []).length === 0 && <tr><td colSpan="3">{t("No successful logins have been recorded.")}</td></tr>}
+      </tbody></table></div>
+    </section>
+    <section className="panel listing-panel">
+      <div className="panel-heading"><h2>{t("Detailed login activity")}</h2></div>
+      <div className="table-scroll"><table><thead><tr>
+        {["User", "Role", "Result", "Login time", "Telephone", "IP address", "Logout time", "Session duration"].map(label => <th key={label}>{t(label)}</th>)}
+      </tr></thead><tbody>
+        {(monitoring?.history || []).map(entry => <tr key={entry.id}>
+          <td>{entry.userName || t("Unknown account")}</td>
+          <td>{entry.role ? t(entry.role === "admin" ? "Super Administrator" : entry.role) : "—"}</td>
+          <td><span className={`status ${entry.result === "successful" ? "status-completed" : "status-unrepairable"}`}>{t(entry.result)}</span></td>
+          <td>{formatDate(entry.loginAt)}</td><td>{entry.phone || "—"}</td><td>{entry.ipAddress || "—"}</td>
+          <td>{formatDate(entry.logoutAt)}</td><td>{formatDuration(entry.sessionDurationMs)}</td>
+        </tr>)}
+        {!loading && (monitoring?.history || []).length === 0 && <tr><td colSpan="8">{t("No login activity has been recorded.")}</td></tr>}
+      </tbody></table></div>
+    </section>
+  </div>;
+}
+
 const navigation = [
   ["dashboard", "Dashboard"], ["repairs", "Repairs"], ["students", "Students"],
   ["computers", "Computers"], ["faculties", "Faculties & Departments"], ["users", "Users"],
@@ -375,6 +453,9 @@ function App() {
   const [repairs, setRepairs] = useState([]);
   const [dashboardSummary, setDashboardSummary] = useState(null);
   const [report, setReport] = useState(null);
+  const [loginMonitoring, setLoginMonitoring] = useState(null);
+  const [loginMonitoringLoading, setLoginMonitoringLoading] = useState(false);
+  const [loginMonitoringError, setLoginMonitoringError] = useState("");
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
   const [reportFrom, setReportFrom] = useState("");
@@ -478,6 +559,18 @@ function App() {
       setReportLoading(false);
     }
   }, [reportFrom, reportSearches, reportTo]);
+
+  const loadLoginMonitoring = useCallback(async () => {
+    setLoginMonitoringLoading(true);
+    setLoginMonitoringError("");
+    try {
+      setLoginMonitoring(await getLoginMonitoring());
+    } catch (error) {
+      setLoginMonitoringError(error.message);
+    } finally {
+      setLoginMonitoringLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1165,6 +1258,7 @@ function App() {
       void loadDashboard();
     }
     if (target === "Reports" && user?.role === "admin") void loadReports();
+    if (target === "Activity Logs" && user?.role === "admin") void loadLoginMonitoring();
     if (target === "Users" && user?.role === "admin") void loadUsers();
     if (target === "Faculties & Departments" && user?.role === "admin") void loadFaculties();
     if (target === "Students" && canManageInstitutions) {
@@ -1272,6 +1366,8 @@ function App() {
         {repairsError && <div className="api-error" role="alert">{t(repairsError)}{!modal && <button onClick={loadRepairs}>{t("Retry")}</button>}</div>}
         {page === "Users" && usersError && <div className="api-error" role="alert">{t(usersError)}<button onClick={loadUsers}>{t("Retry")}</button></div>}
         {page === "Users" && usersLoading && <div className="notice" role="status">{t("Loading user accounts…")}</div>}
+        {page === "Activity Logs" && loginMonitoringLoading && <div className="notice" role="status">{t("Loading login activity…")}</div>}
+        {page === "Activity Logs" && loginMonitoringError && <div className="api-error" role="alert">{t(loginMonitoringError)}<button onClick={loadLoginMonitoring}>{t("Retry")}</button></div>}
         {institutionError && <div className="api-error" role="alert">{t(institutionError)}<button onClick={retryInstitutionData}>{t("Retry")}</button></div>}
         {institutionLoading && <div className="notice" role="status">{t("Loading records…")}</div>}
         {page === "Dashboard" ? <>
@@ -1337,6 +1433,12 @@ function App() {
           onRetry={loadReports}
           t={t}
           locale={locale}
+        /> : page === "Activity Logs" && user?.role === "admin" ? <LoginMonitoringSection
+          monitoring={loginMonitoring}
+          loading={loginMonitoringLoading}
+          t={t}
+          locale={locale}
+          onRefresh={loadLoginMonitoring}
         /> : page === "Faculties & Departments" ? <section className="panel listing-panel">
           <div className="panel-heading"><h1>{t("Faculties & Departments")}</h1>
             <button className="primary-action small-action" onClick={() => openAction("Add Faculty")}><Icon name="plus" />{t("Add faculty")}</button>

@@ -9,7 +9,9 @@ test("repair portal translations cover Somali UI and interpolate dynamic values"
     "Sign in", "Repairs", "Students", "Computers", "Faculties & Departments", "Users",
     "Recent repair updates", "Device", "Technician", "Assigned staff member", "Staff phone",
     "Full Name", "Phone", "Active",
-    "Customer pickup", "Status history"
+    "Customer pickup", "Status history", "Login Monitoring", "Active authenticated sessions",
+    "Login counts by user", "Detailed login activity", "Successful logins", "Failed login attempts",
+    "IP address", "Logout time", "Session duration"
   ]) {
     assert.notEqual(translate("SO", label), label);
   }

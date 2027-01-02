@@ -26,6 +26,10 @@ export function listUsers() {
   return apiRequest("/api/users");
 }
 
+export function getLoginMonitoring() {
+  return apiRequest("/api/login-monitoring");
+}
+
 export function listTechnicians() {
   return apiRequest("/api/technicians");
 }

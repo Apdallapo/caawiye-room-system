@@ -55,6 +55,27 @@ export class PostgresSessionStore extends session.Store {
       .catch(callback);
   }
 
+  async listAuthenticatedSessions() {
+    const { rows } = await this.database.query(
+      "SELECT sess, expire FROM sessions WHERE expire > NOW()"
+    );
+    const now = Date.now();
+    return rows.map(row => {
+      const storedSession = row.sess;
+      const expiresAt = new Date(row.expire).getTime();
+      const cookieExpiresAt = storedSession.cookie?.expires
+        ? new Date(storedSession.cookie.expires).getTime()
+        : expiresAt;
+      return {
+        userId: storedSession.userId ?? null,
+        customerId: storedSession.customerId ?? null,
+        loginAt: storedSession.loginAt || null,
+        lastActivityAt: storedSession.lastActivityAt || null,
+        expiresAt: Math.min(expiresAt, cookieExpiresAt)
+      };
+    }).filter(stored => stored.expiresAt > now && (stored.userId || stored.customerId));
+  }
+
   destroySessionsForUser(userId) {
     return this.database.query("DELETE FROM sessions WHERE sess->>'userId' = $1", [String(userId)])
       .then(result => result.rowCount);

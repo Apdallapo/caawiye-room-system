@@ -5,18 +5,22 @@ import helmet from "helmet";
 import { createAuthRepository } from "./authRepository.js";
 import { createInstitutionRepository } from "./institutionRepository.js";
 import { createRepairRepository } from "./repairRepository.js";
+import { createLoginMonitoringRepository } from "./loginMonitoringRepository.js";
 import { createPostgresAuthRepository } from "./postgresAuthRepository.js";
 import { createPostgresInstitutionRepository } from "./postgresInstitutionRepository.js";
 import { createPostgresRepairRepository } from "./postgresRepairRepository.js";
 import { PostgresSessionStore } from "./postgresSessionStore.js";
 import { SQLiteSessionStore } from "./sqliteSessionStore.js";
 
-function saveAuthenticatedSession(request, user) {
+function saveAuthenticatedSession(request, user, { loginAt = new Date().toISOString(), loginActivityId = null } = {}) {
   return new Promise((resolve, reject) => {
     request.session.regenerate(error => {
       if (error) return reject(error);
       if (user.role === "customer") request.session.customerId = user.id;
       else request.session.userId = user.id;
+      request.session.loginAt = loginAt;
+      request.session.lastActivityAt = loginAt;
+      if (loginActivityId) request.session.loginActivityId = loginActivityId;
       request.session.save(saveError => saveError ? reject(saveError) : resolve());
     });
   });
@@ -31,6 +35,7 @@ function requireAuthentication(authRepository) {
       return response.status(401).json({ error: "Sign in is required." });
     }
     request.user = user;
+    request.session.lastActivityAt = new Date().toISOString();
     next();
   };
 }
@@ -112,6 +117,7 @@ export function createApp(database, {
   }
   const isPostgres = database.dialect === "postgres";
   const auth = isPostgres ? createPostgresAuthRepository(database) : createAuthRepository(database);
+  const loginMonitoring = createLoginMonitoringRepository(database);
   const institution = isPostgres ? createPostgresInstitutionRepository(database) : createInstitutionRepository(database);
   const repairs = isPostgres ? createPostgresRepairRepository(database) : createRepairRepository(database);
   const app = express();
@@ -243,6 +249,7 @@ export function createApp(database, {
     const user = request.session.customerId
       ? await auth.getCustomerById(request.session.customerId)
       : request.session.userId ? await auth.getById(request.session.userId) : null;
+    if (user?.active) request.session.lastActivityAt = new Date().toISOString();
     response.json({
       authenticated: Boolean(user?.active),
       setupRequired: await auth.setupRequired(),
@@ -262,8 +269,30 @@ export function createApp(database, {
     const identifier = request.body.username ?? request.body.email;
     const user = await auth.authenticate(identifier, request.body.password)
       || await auth.authenticateCustomer(identifier, request.body.password);
-    if (!user) return response.status(401).json({ error: "Email or password is incorrect." });
-    await saveAuthenticatedSession(request, user);
+    const createdAt = new Date().toISOString();
+    if (!user) {
+      const identity = await auth.findLoginIdentity(identifier);
+      await loginMonitoring.recordLogin({
+        accountId: identity?.id ?? null,
+        accountType: identity?.accountType || "staff",
+        name: identity?.name ?? null,
+        role: identity?.role ?? null,
+        result: "failed",
+        ipAddress: request.ip || null,
+        createdAt
+      });
+      return response.status(401).json({ error: "Email or password is incorrect." });
+    }
+    const loginActivityId = await loginMonitoring.recordLogin({
+      accountId: user.id,
+      accountType: user.role === "customer" ? "customer" : "staff",
+      name: user.name,
+      role: user.role,
+      result: "successful",
+      ipAddress: request.ip || null,
+      createdAt
+    });
+    await saveAuthenticatedSession(request, user, { loginAt: createdAt, loginActivityId });
     response.json({ user });
   });
 
@@ -277,7 +306,14 @@ export function createApp(database, {
     response.status(201).json({ user: customer });
   });
 
-  app.post("/api/auth/logout", (request, response, next) => {
+  app.post("/api/auth/logout", async (request, response, next) => {
+    try {
+      if (request.session.loginActivityId) {
+        await loginMonitoring.recordLogout(request.session.loginActivityId, new Date().toISOString());
+      }
+    } catch (error) {
+      return next(error);
+    }
     request.session.destroy(error => {
       if (error) return next(error);
       response.clearCookie("caawiye.sid", {
@@ -288,6 +324,32 @@ export function createApp(database, {
       response.json({ signedOut: true });
     });
   });
+
+  const getLoginMonitoring = async (_request, response) => {
+    const overview = await loginMonitoring.getOverview(await auth.listAccounts());
+    const activeSessions = await Promise.all(
+      (await sessionStore.listAuthenticatedSessions()).map(async stored => {
+        const user = stored.customerId
+          ? await auth.getCustomerById(stored.customerId)
+          : await auth.getById(stored.userId);
+        if (!user?.active) return null;
+        return {
+          userId: user.id,
+          userName: user.name,
+          role: user.role,
+          loginAt: stored.loginAt,
+          lastActivityAt: stored.lastActivityAt,
+          status: "Active"
+        };
+      })
+    );
+    response.json({
+      ...overview,
+      activeSessions: activeSessions.filter(Boolean)
+    });
+  };
+  app.get("/api/login-monitoring", authenticated, requireRoles("admin"), getLoginMonitoring);
+  app.get("/api/activity-logs", authenticated, requireRoles("admin"), getLoginMonitoring);
 
   app.get("/api/repairs", authenticated, staffAndViewers, async (_request, response) => {
     response.json(await repairs.list());

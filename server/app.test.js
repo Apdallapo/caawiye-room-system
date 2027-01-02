@@ -9,7 +9,8 @@ async function startTestServer(t, {
   seedRepairs = true,
   secureCookies = false,
   allowedOrigin,
-  trustProxy = false
+  trustProxy = false,
+  returnContext = false
 } = {}) {
   const database = new Database(":memory:");
   createRepairRepository(database, seedRepairs ? initialRepairs : []);
@@ -31,21 +32,134 @@ async function startTestServer(t, {
     });
     server.closeAllConnections();
   }));
-  return `http://127.0.0.1:${server.address().port}/api`;
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  return returnContext ? { base, database } : base;
 }
 
-function request(base, path, { method = "GET", cookie, body, origin, forwardedProto } = {}) {
+function request(base, path, { method = "GET", cookie, body, origin, forwardedProto, forwardedFor } = {}) {
   const headers = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (cookie) headers.cookie = cookie;
   if (origin) headers.origin = origin;
   if (forwardedProto) headers["x-forwarded-proto"] = forwardedProto;
+  if (forwardedFor) headers["x-forwarded-for"] = forwardedFor;
   return fetch(`${base}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
 }
+
+test("login monitoring records results and protects activity and active session data", async t => {
+  const { base, database } = await startTestServer(t, {
+    seedRepairs: false,
+    trustProxy: 1,
+    returnContext: true
+  });
+  const setup = await request(base, "/auth/setup", {
+    method: "POST",
+    body: {
+      name: "Monitoring Admin",
+      email: "monitoring-admin@example.test",
+      phone: "+252 61 555 0001",
+      password: "monitoring-admin-password-123"
+    }
+  });
+  const adminCookie = sessionCookie(setup);
+  const admin = (await setup.json()).user;
+  for (const [name, email, role] of [
+    ["Monitoring Technician", "monitoring-tech@example.test", "technician"],
+    ["Monitoring Viewer", "monitoring-viewer@example.test", "viewer"]
+  ]) {
+    await request(base, "/users", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        name,
+        email,
+        phone: role === "technician" ? "+252 61 555 0101" : "",
+        password: "monitoring-user-password-123",
+        role
+      }
+    });
+  }
+
+  const failed = await request(base, "/auth/login", {
+    method: "POST",
+    body: { email: "monitoring-admin@example.test", password: "incorrect-password-123" },
+    forwardedFor: "203.0.113.45"
+  });
+  assert.equal(failed.status, 401);
+
+  const successful = await request(base, "/auth/login", {
+    method: "POST",
+    body: { email: "monitoring-admin@example.test", password: "monitoring-admin-password-123" },
+    forwardedFor: "203.0.113.45"
+  });
+  assert.equal(successful.status, 200);
+  const loginCookie = sessionCookie(successful);
+  const current = await request(base, "/login-monitoring", { cookie: loginCookie });
+  assert.equal(current.status, 200);
+  const overview = await current.json();
+  const adminCounts = overview.statistics.loginCountsByUser.find(account => account.id === admin.id);
+  assert.equal(overview.statistics.totalRegisteredUsers, 3);
+  assert.equal(overview.statistics.totalSuccessfulLoginAttempts, 1);
+  assert.equal(overview.statistics.failedLoginAttempts, 1);
+  assert.equal(adminCounts.successfulLoginCount, 1);
+  assert.equal(adminCounts.failedLoginCount, 1);
+  assert.equal(adminCounts.phone, "+252 61 555 0001");
+  assert.ok(adminCounts.lastLoginAt);
+  const successfulEntry = overview.history.find(entry => entry.result === "successful");
+  assert.equal(successfulEntry.userId, admin.id);
+  assert.equal(successfulEntry.userName, "Monitoring Admin");
+  assert.equal(successfulEntry.role, "admin");
+  assert.equal(successfulEntry.phone, "+252 61 555 0001");
+  assert.equal(successfulEntry.ipAddress, "203.0.113.45");
+  assert.equal(overview.statistics.dailySuccessfulLogins, 1);
+  assert.ok(overview.activeSessions.some(active => active.userId === admin.id
+    && active.loginAt === successfulEntry.loginAt
+    && active.lastActivityAt
+    && active.status === "Active"));
+  const responseText = JSON.stringify(overview);
+  assert.doesNotMatch(responseText, /password_hash|scrypt\$|loginActivityId|sid=/i);
+
+  const signedOut = await request(base, "/auth/logout", { method: "POST", cookie: loginCookie });
+  assert.equal(signedOut.status, 200);
+  const afterLogout = await request(base, "/activity-logs", { cookie: adminCookie }).then(response => response.json());
+  const loggedOutEntry = afterLogout.history.find(entry => entry.id === successfulEntry.id);
+  assert.ok(loggedOutEntry.logoutAt);
+  assert.ok(loggedOutEntry.sessionDurationMs >= 0);
+
+  const secondLogin = await request(base, "/auth/login", {
+    method: "POST",
+    body: { email: "monitoring-admin@example.test", password: "monitoring-admin-password-123" }
+  });
+  assert.equal(secondLogin.status, 200);
+  const secondLoginCookie = sessionCookie(secondLogin);
+  const storedSession = database.prepare("SELECT sid, data FROM sessions").all()
+    .map(row => ({ ...row, data: JSON.parse(row.data) }))
+    .find(row => row.data.loginActivityId && row.data.userId === admin.id);
+  assert.ok(storedSession);
+  database.prepare("UPDATE sessions SET expires_at = ? WHERE sid = ?").run(Date.now() - 1000, storedSession.sid);
+  const afterExpiration = await request(base, "/login-monitoring", { cookie: adminCookie }).then(response => response.json());
+  assert.ok(!afterExpiration.activeSessions.some(active => active.loginAt === storedSession.data.loginAt));
+  assert.equal((await request(base, "/auth/session", { cookie: secondLoginCookie })
+    .then(response => response.json())).authenticated, false);
+
+  for (const [email, role] of [
+    ["monitoring-tech@example.test", "technician"],
+    ["monitoring-viewer@example.test", "viewer"]
+  ]) {
+    const loginResponse = await request(base, "/auth/login", {
+      method: "POST",
+      body: { email, password: "monitoring-user-password-123" }
+    });
+    const userCookie = sessionCookie(loginResponse);
+    assert.equal((await request(base, "/login-monitoring", { cookie: userCookie })).status, 403, role);
+    assert.equal((await request(base, "/activity-logs", { cookie: userCookie })).status, 403, role);
+  }
+  assert.equal((await request(base, "/login-monitoring")).status, 401);
+});
 
 test("production security headers, secure cookies, and same-origin mutation checks", async t => {
   const allowedOrigin = "https://repair.example.test";

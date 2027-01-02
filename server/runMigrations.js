@@ -19,7 +19,8 @@ export async function runPostgresMigrations(database) {
       const files = [
         "001_initial_schema.sql",
         "002_customer_student_links.sql",
-        "003_staff_phone.sql"
+        "003_staff_phone.sql",
+        "004_login_activity.sql"
       ];
       for (const file of files) {
         const alreadyApplied = await client.query(

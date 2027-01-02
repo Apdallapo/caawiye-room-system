@@ -68,6 +68,26 @@ export class SQLiteSessionStore extends session.Store {
     }
   }
 
+  listAuthenticatedSessions() {
+    const now = Date.now();
+    return this.database.prepare("SELECT data, expires_at FROM sessions WHERE expires_at > ?")
+      .all(now)
+      .map(row => {
+        const storedSession = JSON.parse(row.data);
+        const cookieExpiresAt = storedSession.cookie?.expires
+          ? new Date(storedSession.cookie.expires).getTime()
+          : row.expires_at;
+        return {
+          userId: storedSession.userId ?? null,
+          customerId: storedSession.customerId ?? null,
+          loginAt: storedSession.loginAt || null,
+          lastActivityAt: storedSession.lastActivityAt || null,
+          expiresAt: Math.min(row.expires_at, cookieExpiresAt)
+        };
+      })
+      .filter(stored => stored.expiresAt > now && (stored.userId || stored.customerId));
+  }
+
   destroySessionsForUser(userId) {
     return this.destroySessions("userId", userId);
   }

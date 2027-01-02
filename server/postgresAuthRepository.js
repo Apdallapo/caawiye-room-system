@@ -213,6 +213,19 @@ export function createPostgresAuthRepository(database) {
     return rows[0];
   }
 
+  async function findLoginIdentity(identifier) {
+    const username = typeof identifier === "string" ? identifier.trim().toLowerCase() : "";
+    if (!username) return null;
+    const user = await findStaffByEmail(username);
+    if (user) return {
+      id: user.id, name: user.name, role: user.role, phone: user.phone || "", accountType: "staff"
+    };
+    const customer = await findCustomerByUsername(username);
+    return customer
+      ? { id: customer.id, name: customer.name, role: "customer", phone: "", accountType: "customer" }
+      : null;
+  }
+
   async function lockAccountChanges() {
     await database.query("SELECT pg_advisory_xact_lock($1)", [accountChangesLock]);
   }
@@ -503,7 +516,7 @@ export function createPostgresAuthRepository(database) {
   }
 
   return {
-    setupRequired, getById, getCustomerById, list, listAccounts, listTechnicians, listRepairAssignees,
+    setupRequired, getById, getCustomerById, findLoginIdentity, list, listAccounts, listTechnicians, listRepairAssignees,
     createFirstAdmin, createUser, createCustomerAccount, updateUser, updateCustomerAccount,
     deleteUser, deleteCustomerAccount, authenticate, authenticateCustomer
   };
